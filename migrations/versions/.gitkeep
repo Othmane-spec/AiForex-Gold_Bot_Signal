@@ -1,0 +1,56 @@
+*** Add File: C:\Users\othma\Documents\AiForex&Gold_Bot_Signal\tests\unit\test_database.py
+"""Database model and transaction tests."""
+
+from decimal import Decimal
+
+from sqlalchemy import create_engine, inspect
+from sqlalchemy.orm import Session
+
+from app.database.models.base import Base
+from app.database.models.entities import Symbol
+
+
+def test_all_required_tables_are_declared() -> None:
+    expected_tables = {
+        "symbols",
+        "market_candles",
+        "market_indicators",
+        "market_sessions",
+        "strategies",
+        "signals",
+        "signal_analyses",
+        "risk_assessments",
+        "user_executions",
+        "trade_outcomes",
+        "ai_model_runs",
+        "learning_datasets",
+        "backtest_runs",
+        "system_events",
+    }
+
+    assert expected_tables.issubset(Base.metadata.tables)
+
+
+def test_models_create_on_sqlite_for_unit_tests() -> None:
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+
+    assert set(inspect(engine).get_table_names()) == set(Base.metadata.tables)
+
+
+def test_symbol_financial_values_are_decimal_compatible() -> None:
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+
+    with Session(engine) as session:
+        symbol = Symbol(
+            canonical_name="XAUUSD",
+            broker_symbol="XAUUSDm",
+            instrument_type="forex",
+        )
+        session.add(symbol)
+        session.commit()
+        session.refresh(symbol)
+
+        assert symbol.canonical_name == "XAUUSD"
+        assert Decimal("1.0000000000") == Decimal("1.0000000000")

@@ -1,0 +1,391 @@
+"""Supervised process entry point for scheduled MT5 market-data collection."""
+
+import logging
+import signal
+from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from threading import Event
+from typing import Any, Protocol, runtime_checkable
+
+from app.ai.nvidia_provider import NvidiaProvider
+from app.ai.orchestrator import AIOrchestrator
+from app.config import Settings, get_settings
+from app.database.repositories import (
+    SignalRepository,
+    StrategyRepository,
+    SymbolRepository,
+)
+from app.database.session import session_scope
+from app.logging_config import configure_logging
+from app.market_data.candle_collector import CandleCollector, timeframe_interval
+from app.market_data.collection_service import (
+    FreshnessMonitor,
+    MarketDataCollectionService,
+)
+from app.market_data.data_validator import DataValidator
+from app.market_data.errors import MarketDataError
+from app.market_data.mt5_connector import MetaTrader5Connector, MT5Gateway
+from app.market_data.repository import MarketDataRepository
+from app.market_data.scheduler import MarketDataScheduler
+from app.market_data.symbol_mapper import SymbolMapper
+from app.monitoring.alerts import Alert, AlertService
+from app.monitoring.metrics import TradingMetrics
+from app.pipeline.signal_worker import (
+    SignalGenerationWorker,
+    WorkerEvaluationRequest,
+    WorkerEvaluationResult,
+)
+from app.risk.risk_engine import RiskEngine
+from app.strategies.breakout_retest import BreakoutRetestStrategy
+from app.strategies.ema_pullback import EMAPullbackStrategy
+from app.strategies.liquidity_sweep_mss import LiquiditySweepMSSStrategy
+from app.strategies.multi_strategy_engine import MultiStrategyEngine
+from app.strategies.strategy_engine import StrategyEngine
+from app.strategies.strategy_registry import StrategyRegistry
+from app.strategies.trend_pullback import TrendPullbackStrategy
+from app.telegram.authorization import TelegramAuthorization
+from app.telegram.notifications import (
+    HttpTelegramSender,
+    SignalNotificationService,
+)
+
+logger = logging.getLogger(__name__)
+
+
+@runtime_checkable
+class ShutdownGateway(Protocol):
+    """Optional gateway shutdown contract used by the process entry point."""
+
+    def shutdown(self) -> None:
+        """Close the broker terminal connection."""
+
+
+class LoggingAlertSink:
+    """Write alerts to the supervised process log."""
+
+    def send(self, alert: Alert) -> None:
+        level = logging.CRITICAL if alert.severity == "CRITICAL" else logging.ERROR
+        logger.log(level, "[%s] %s: %s", alert.severity, alert.component, alert.message)
+
+
+class MarketDataProcess:
+    """Own scheduler, broker adapter, and per-job database transactions."""
+
+    def __init__(
+        self,
+        gateway: MT5Gateway,
+        mappings: Mapping[str, str],
+        database_url: str,
+        *,
+        lookback_candles: int = 200,
+        poll_seconds: float = 1.0,
+        alerts: AlertService | None = None,
+        metrics: TradingMetrics | None = None,
+        signal_worker: SignalGenerationWorker | None = None,
+    ) -> None:
+        if lookback_candles < 2:
+            raise ValueError("lookback_candles must be at least 2")
+        self._gateway = gateway
+        self._mapper = SymbolMapper(mappings)
+        self._database_url = database_url
+        self._lookback_candles = lookback_candles
+        self._alerts = alerts
+        self._metrics = metrics
+        self._signal_worker = signal_worker
+        self._scheduler = MarketDataScheduler(
+            {
+                "M15": lambda: self._run_timeframe("M15"),
+                "H1": lambda: self._run_timeframe("H1"),
+            },
+            alerts=alerts,
+            poll_seconds=poll_seconds,
+        )
+
+    def _run_timeframe(self, timeframe: str) -> None:
+        self.collect_timeframe(timeframe)
+        if self._signal_worker is not None and timeframe.upper() == "M15":
+            try:
+                self.evaluate_signals()
+            except Exception:
+                logger.exception("signal evaluation failed after M15 collection")
+
+    def evaluate_signals(
+        self, *, now: datetime | None = None
+    ) -> list[WorkerEvaluationResult]:
+        """Evaluate deterministic strategy, AI consensus, and risk for all symbols."""
+        if self._signal_worker is None:
+            return []
+        current = now or datetime.now(UTC).replace(microsecond=0)
+        results: list[WorkerEvaluationResult] = []
+
+        with session_scope(self._database_url) as session:
+            strategy_repo = StrategyRepository(session)
+            # Prioritize MULTI_STRATEGY so all 3 core strategies are evaluated simultaneously
+            multi_strat = strategy_repo.get_version(
+                MultiStrategyEngine.name, MultiStrategyEngine.version
+            )
+            if multi_strat is None:
+                multi_strat = strategy_repo.create(
+                    MultiStrategyEngine.name,
+                    MultiStrategyEngine.version,
+                    {},
+                    active=True,
+                )
+            elif not multi_strat.active:
+                multi_strat.active = True
+                session.flush()
+
+            strategy = multi_strat
+            repo = MarketDataRepository(session)
+
+            for canonical_symbol in self._mapper.all_mappings():
+                broker_symbol = self._mapper.resolve(canonical_symbol)
+                symbol_record = repo.get_symbol(canonical_symbol)
+                if symbol_record is None:
+                    continue
+
+                m15_df = repo.get_candles_dataframe(symbol_record.id, "M15", limit=250)
+                h1_df = repo.get_candles_dataframe(symbol_record.id, "H1", limit=250)
+                if len(m15_df) < 200 or len(h1_df) < 200:
+                    logger.warning(
+                        "skipping signal evaluation for %s: insufficient candles for EMA200 (m15=%d, h1=%d)",
+                        canonical_symbol,
+                        len(m15_df),
+                        len(h1_df),
+                    )
+                    continue
+
+                try:
+                    tick = self._gateway.get_tick(broker_symbol)
+                    spec = self._gateway.get_symbol_specification(broker_symbol)
+                    acct = self._gateway.get_account_snapshot()
+                except Exception as exc:
+                    logger.warning(
+                        "failed to fetch live tick/spec for %s: %s",
+                        broker_symbol,
+                        exc,
+                    )
+                    continue
+
+                # Deduplication: do not re-emit duplicate signals if an active VALIDATED signal
+                # is already open for this symbol and has not reached its SL, TP, or expired.
+                d_bid = Decimal(str(tick.bid))
+                d_ask = Decimal(str(tick.ask))
+                signal_repo = SignalRepository(session)
+                recent_signals = signal_repo.list_recent(limit=25)
+                active_signals = [
+                    s for s in recent_signals
+                    if s.symbol_id == symbol_record.id
+                    and s.status == "VALIDATED"
+                    and s.expires_at > current
+                    and not (
+                        (s.direction == "SELL" and (d_ask >= s.stop_loss or d_bid <= s.take_profit))
+                        or (s.direction == "BUY" and (d_bid <= s.stop_loss or d_ask >= s.take_profit))
+                    )
+                ]
+                if active_signals:
+                    logger.info(
+                        "skipping signal evaluation for %s: active signal %s (%s) already active until %s",
+                        canonical_symbol,
+                        active_signals[0].id,
+                        active_signals[0].direction,
+                        active_signals[0].expires_at.strftime("%H:%M:%S UTC"),
+                    )
+                    continue
+
+                request = WorkerEvaluationRequest(
+                    symbol=canonical_symbol,
+                    symbol_id=symbol_record.id,
+                    strategy_id=strategy.id,
+                    strategy_name=strategy.name,
+                    h1=h1_df,
+                    m15=m15_df,
+                    bid=d_bid,
+                    ask=d_ask,
+                    max_spread=Decimal("3.0"),
+                    min_risk_reward=Decimal("2.0"),
+                    news_status="CLEAR",
+                    account_equity=Decimal(str(acct.equity)),
+                    risk_per_trade=Decimal("0.005"),
+                    max_risk_per_trade=Decimal("0.01"),
+                    simultaneous_trades=len(active_signals),
+                    max_simultaneous_trades=2,
+                    daily_drawdown=Decimal("0.0"),
+                    max_daily_drawdown=Decimal("0.02"),
+                    symbol_specification=spec,
+                    prices_are_stale=False,
+                    idempotency_key=f"{canonical_symbol}-{current.isoformat()}",
+                    generated_at=current,
+                    expires_at=current + timedelta(minutes=45),
+                )
+                try:
+                    res = self._signal_worker.process(request, session)
+                    logger.info(
+                        "signal evaluation for %s: status=%s reason=%s",
+                        canonical_symbol,
+                        res.status,
+                        res.reason,
+                    )
+                    results.append(res)
+                except Exception:
+                    logger.exception(
+                        "signal evaluation error for %s", canonical_symbol
+                    )
+
+        return results
+
+    def collect_timeframe(self, timeframe: str, *, now: datetime | None = None) -> int:
+        """Collect every configured symbol in isolated transactions."""
+        interval = timeframe_interval(timeframe)
+        current = now or datetime.now(UTC).replace(microsecond=0)
+        if current.tzinfo is None or current.utcoffset() != UTC.utcoffset(None):
+            raise ValueError("now must be timezone-aware UTC")
+        # Use a 2.5x calendar window to guarantee enough trading bars across weekends and breaks
+        start = current - interval * int(self._lookback_candles * 2.5)
+        failures: list[str] = []
+        collected = 0
+        for canonical_symbol in self._mapper.all_mappings():
+            try:
+                with session_scope(self._database_url) as session:
+                    symbol = SymbolRepository(session).upsert_mapping(
+                        canonical_symbol,
+                        self._mapper.resolve(canonical_symbol),
+                        "metal" if canonical_symbol == "XAUUSD" else "forex",
+                    )
+                    service = MarketDataCollectionService(
+                        CandleCollector(self._gateway, self._mapper),
+                        DataValidator(),
+                        MarketDataRepository(session),
+                        freshness=FreshnessMonitor(
+                            timedelta(minutes=20)
+                            if timeframe.upper() == "M15"
+                            else timedelta(minutes=70)
+                        ),
+                        alerts=self._alerts,
+                        metrics=self._metrics,
+                    )
+                    result = service.collect(
+                        canonical_symbol,
+                        timeframe,
+                        start,
+                        current,
+                        symbol.id,
+                        now=current,
+                    )
+                    collected += len(result.candles)
+            except MarketDataError as exc:
+                failures.append(f"{canonical_symbol}: {exc}")
+                continue
+            except Exception as exc:
+                logger.exception(
+                    "unexpected error collecting %s/%s", canonical_symbol, timeframe
+                )
+                failures.append(f"{canonical_symbol}: unexpected error: {exc}")
+                continue
+        if failures:
+            raise MarketDataError(
+                f"{timeframe.upper()} collection failed: {'; '.join(failures)}"
+            )
+        return collected
+
+    def run_forever(self, stop_event: Event) -> None:
+        """Run scheduled jobs until the supervisor requests shutdown."""
+        self._scheduler.run_forever(stop_event)
+
+    def shutdown(self) -> None:
+        """Release the MT5 terminal connection when the process exits."""
+        gateway = self._gateway
+        if isinstance(gateway, ShutdownGateway):
+            gateway.shutdown()
+
+
+def build_process(settings: Settings | None = None) -> MarketDataProcess:
+    """Build the production process from validated application settings."""
+    current = settings or get_settings()
+
+    strategy_engine = StrategyEngine(
+        StrategyRegistry(
+            {
+                TrendPullbackStrategy.name: TrendPullbackStrategy(),
+                EMAPullbackStrategy.name: EMAPullbackStrategy(),
+                BreakoutRetestStrategy.name: BreakoutRetestStrategy(),
+                LiquiditySweepMSSStrategy.name: LiquiditySweepMSSStrategy(),
+                MultiStrategyEngine.name: MultiStrategyEngine(),
+            }
+        )
+    )
+    risk_engine = RiskEngine()
+
+    ai_orchestrator: AIOrchestrator | None = None
+    if current.nvidia_api_key is not None:
+        analyst_a = NvidiaProvider(
+            current.nvidia_api_key,
+            model=current.nvidia_model_a,
+            base_url=current.nvidia_base_url,
+            timeout_seconds=current.ai_timeout_seconds,
+        )
+        analyst_b = NvidiaProvider(
+            current.nvidia_api_key,
+            model=current.nvidia_model_b,
+            base_url=current.nvidia_base_url,
+            timeout_seconds=current.ai_timeout_seconds,
+        )
+        ai_orchestrator = AIOrchestrator(
+            (analyst_a, analyst_b),
+            timeout_seconds=current.ai_timeout_seconds,
+            max_retries=current.ai_max_retries,
+            retry_delay_seconds=current.ai_retry_delay_seconds,
+        )
+
+    notification_service: SignalNotificationService | None = None
+    chat_ids = current.telegram_allowed_user_ids
+    if current.telegram_bot_token is not None and chat_ids:
+        notification_service = SignalNotificationService(
+            HttpTelegramSender(current.telegram_bot_token),
+            TelegramAuthorization(set(chat_ids)),
+        )
+
+    signal_worker = SignalGenerationWorker(
+        strategy_engine,
+        risk_engine,
+        ai_orchestrator=ai_orchestrator,
+        notification_service=notification_service,
+        telegram_chat_ids=chat_ids,
+    )
+
+    return MarketDataProcess(
+        MetaTrader5Connector(current.mt5_path),
+        current.get_mt5_symbol_mappings(),
+        current.require_database_url(),
+        lookback_candles=current.market_data_lookback_candles,
+        poll_seconds=current.market_data_scheduler_poll_seconds,
+        alerts=AlertService(LoggingAlertSink()),
+        metrics=TradingMetrics(),
+        signal_worker=signal_worker,
+    )
+
+
+def main() -> None:
+    """Run the supervised market-data worker until interrupted."""
+    settings = get_settings()
+    configure_logging(settings.log_level)
+    process = build_process(settings)
+    stop_event = Event()
+
+    def request_shutdown(signum: int, _frame: object) -> None:
+        del _frame
+        logger.info("market-data shutdown requested by signal %s", signum)
+        stop_event.set()
+
+    signal.signal(signal.SIGINT, request_shutdown)
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, request_shutdown)
+    try:
+        process.run_forever(stop_event)
+    finally:
+        process.shutdown()
+
+
+if __name__ == "__main__":
+    main()

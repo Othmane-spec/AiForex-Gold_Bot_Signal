@@ -1,0 +1,47 @@
+groups:
+  - name: ai-forex-gold
+    rules:
+      - alert: ApiMetricsTargetDown
+        expr: up{job="ai-forex-gold-api"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "AI Forex & Gold API metrics target is down"
+          description: "Prometheus cannot scrape the API metrics endpoint."
+
+      - alert: MarketDataStale
+        expr: trading_market_data_age_seconds > 900
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Market data is stale"
+          description: "Validated market data is older than 15 minutes."
+
+      - alert: AiProviderFailures
+        expr: increase(trading_ai_provider_failures_total[10m]) > 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "AI provider failures detected"
+          description: "At least one AI provider failed during the last 10 minutes."
+
+      - alert: DatabaseReadinessLost
+        expr: probe_success{job="ai-forex-gold-readiness"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Database readiness check failed"
+          description: "The readiness probe cannot confirm PostgreSQL availability."
+
+      - alert: WorkerJobSlow
+        expr: histogram_quantile(0.95, sum by (le, job) (rate(trading_job_duration_seconds_bucket[10m]))) > 60
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Worker job latency is high"
+          description: "The 95th percentile worker duration exceeds 60 seconds."

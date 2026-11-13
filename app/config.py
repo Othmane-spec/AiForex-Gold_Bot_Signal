@@ -1,0 +1,172 @@
+"""Application configuration and environment validation."""
+
+from functools import lru_cache
+from typing import Annotated
+
+from pydantic import AliasChoices, Field, SecretStr, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Validated application settings loaded from environment variables."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="BOT_",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    app_name: str = "AI Forex & Gold Trading Bot"
+    environment: str = "development"
+    log_level: str = "INFO"
+    api_host: str = "127.0.0.1"
+    api_port: Annotated[int, Field(ge=1, le=65535)] = 8000
+
+    database_url: str | None = None
+    mt5_path: str | None = None
+    mt5_symbol_mappings: str = "XAUUSD=XAUUSD"
+    market_data_lookback_candles: Annotated[int, Field(ge=2, le=5000)] = 200
+    market_data_scheduler_poll_seconds: Annotated[float, Field(gt=0, le=60)] = 1.0
+    anthropic_api_key: SecretStr | None = None
+    openai_api_key: SecretStr | None = None
+    ai_primary_provider: str = Field(
+        default="nvidia",
+        validation_alias=AliasChoices(
+            "AI_PRIMARY_PROVIDER", "BOT_AI_PRIMARY_PROVIDER"
+        ),
+    )
+    ai_fallback_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices(
+            "AI_FALLBACK_ENABLED", "BOT_AI_FALLBACK_ENABLED"
+        ),
+    )
+    ai_fallback_provider: str = Field(
+        default="openai",
+        validation_alias=AliasChoices(
+            "AI_FALLBACK_PROVIDER", "BOT_AI_FALLBACK_PROVIDER"
+        ),
+    )
+    nvidia_api_key: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("NVIDIA_API_KEY", "BOT_NVIDIA_API_KEY"),
+    )
+    nvidia_base_url: str = Field(
+        default="https://integrate.api.nvidia.com/v1",
+        validation_alias=AliasChoices("NVIDIA_BASE_URL", "BOT_NVIDIA_BASE_URL"),
+    )
+    nvidia_model_a: str = Field(
+        default="mistralai/mistral-large-4-1t-a52b",
+        validation_alias=AliasChoices("NVIDIA_MODEL_A", "BOT_NVIDIA_MODEL_A"),
+    )
+    nvidia_model_b: str = Field(
+        default="nvidia/nemotron-3.5-super-vl-120b-a12b",
+        validation_alias=AliasChoices("NVIDIA_MODEL_B", "BOT_NVIDIA_MODEL_B"),
+    )
+    openai_fallback_model: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "OPENAI_FALLBACK_MODEL", "BOT_OPENAI_FALLBACK_MODEL"
+        ),
+    )
+    ai_require_two_analyses: bool = Field(
+        default=True,
+        validation_alias=AliasChoices(
+            "AI_REQUIRE_TWO_ANALYSES", "BOT_AI_REQUIRE_TWO_ANALYSES"
+        ),
+    )
+    ai_allow_single_model: bool = Field(
+        default=False,
+        validation_alias=AliasChoices(
+            "AI_ALLOW_SINGLE_MODEL", "BOT_AI_ALLOW_SINGLE_MODEL"
+        ),
+    )
+    ai_timeout_seconds: Annotated[float, Field(gt=0, le=120)] = 10.0
+    ai_max_retries: Annotated[int, Field(ge=0, le=5)] = 1
+    ai_retry_delay_seconds: Annotated[float, Field(ge=0, le=10)] = 0.25
+    ai_requests_per_minute: Annotated[int, Field(gt=0, le=600)] = 60
+    enable_auto_execution: bool = Field(
+        default=False,
+        validation_alias=AliasChoices(
+            "ENABLE_AUTO_EXECUTION", "BOT_ENABLE_AUTO_EXECUTION"
+        ),
+    )
+    gemini_api_key: SecretStr | None = None
+    telegram_bot_token: SecretStr | None = None
+    telegram_allowed_user_ids: tuple[int, ...] = ()
+    dashboard_read_token: SecretStr | None = None
+
+    @field_validator("enable_auto_execution")
+    @classmethod
+    def reject_auto_execution(cls, value: bool) -> bool:
+        """Enforce the strict safety invariant that automatic execution is never enabled."""
+        if value:
+            raise ValueError(
+                "AUTOMATIC ORDER EXECUTION IS STRICTLY FORBIDDEN BY SYSTEM SAFETY POLICY"
+            )
+        return False
+
+    @field_validator("environment")
+    @classmethod
+    def validate_environment(cls, value: str) -> str:
+        """Reject empty deployment environment names."""
+        normalized = value.strip().lower()
+        if not normalized:
+            raise ValueError("environment must not be empty")
+        return normalized
+
+    @field_validator("log_level")
+    @classmethod
+    def validate_log_level(cls, value: str) -> str:
+        """Accept only standard logging levels."""
+        normalized = value.strip().upper()
+        valid_levels = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
+        if normalized not in valid_levels:
+            raise ValueError(f"log_level must be one of {sorted(valid_levels)}")
+        return normalized
+
+    @field_validator("telegram_allowed_user_ids", mode="before")
+    @classmethod
+    def normalize_telegram_user_ids(cls, value: object) -> object:
+        """Accept one Telegram user ID or a comma-separated list."""
+        if isinstance(value, int):
+            return (value,)
+        if isinstance(value, str):
+            values = tuple(
+                int(item.strip()) for item in value.split(",") if item.strip()
+            )
+            return values
+        return value
+
+    def require_database_url(self) -> str:
+        """Return the database URL or raise a clear configuration error."""
+        if not self.database_url:
+            raise ValueError("BOT_DATABASE_URL is required for database operations")
+        return self.database_url
+
+    def get_mt5_symbol_mappings(self) -> dict[str, str]:
+        """Parse explicit canonical-to-broker MT5 symbol mappings."""
+        mappings: dict[str, str] = {}
+        for item in self.mt5_symbol_mappings.split(","):
+            pair = item.strip()
+            if not pair:
+                continue
+            parts = pair.split("=", 1)
+            if len(parts) != 2 or not all(part.strip() for part in parts):
+                raise ValueError(
+                    "BOT_MT5_SYMBOL_MAPPINGS must use CANONICAL=BROKER pairs"
+                )
+            canonical, broker = (part.strip().upper() for part in parts)
+            if canonical in mappings or broker in mappings.values():
+                raise ValueError("MT5 symbol mappings must be one-to-one")
+            mappings[canonical] = broker
+        if not mappings:
+            raise ValueError("BOT_MT5_SYMBOL_MAPPINGS must not be empty")
+        return mappings
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return the process-wide validated settings instance."""
+    return Settings()

@@ -1,0 +1,43 @@
+"""Configuration tests."""
+
+import pytest
+from pydantic import ValidationError
+
+from app.config import Settings
+
+
+def test_settings_normalize_environment_and_log_level() -> None:
+    settings = Settings(environment=" TEST ", log_level="warning")
+
+    assert settings.environment == "test"
+    assert settings.log_level == "WARNING"
+
+
+def test_settings_reject_invalid_log_level() -> None:
+    with pytest.raises(ValidationError, match="log_level"):
+        Settings(log_level="verbose")
+
+
+def test_database_url_is_required_at_use_boundary(monkeypatch, tmp_path) -> None:
+    # Ensure neither the environment variable nor the .env file supplies a URL.
+    monkeypatch.delenv("BOT_DATABASE_URL", raising=False)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    # Point pydantic-settings to an empty .env so the real one is not read.
+    empty_env = tmp_path / ".env"
+    empty_env.write_text("")
+    monkeypatch.chdir(tmp_path)
+    settings = Settings()
+
+    with pytest.raises(ValueError, match="BOT_DATABASE_URL"):
+        settings.require_database_url()
+
+
+def test_mt5_symbol_mappings_are_explicit() -> None:
+    settings = Settings(mt5_symbol_mappings="XAUUSD=XAUUSDm")
+
+    assert settings.get_mt5_symbol_mappings() == {"XAUUSD": "XAUUSDM"}
+
+
+def test_auto_execution_is_strictly_forbidden() -> None:
+    with pytest.raises(ValidationError, match="AUTOMATIC ORDER EXECUTION IS STRICTLY FORBIDDEN"):
+        Settings(enable_auto_execution=True)
