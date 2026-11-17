@@ -116,11 +116,19 @@ class TradingSessionEngine:
         windows: tuple[SessionWindow, ...],
     ) -> tuple[SessionSweepEvent, ...]:
         asian = next((item for item in metrics if item.session == SessionKind.ASIAN), None)
-        london = next((item for item in windows if item.kind == SessionKind.LONDON), None)
-        if asian is None or asian.high is None or asian.low is None or london is None:
+        sweep_windows = tuple(
+            window
+            for window in windows
+            if window.kind in {SessionKind.LONDON, SessionKind.NEW_YORK}
+        )
+        if asian is None or asian.high is None or asian.low is None or not sweep_windows:
             return ()
         times = self._times(candles)
-        rows = candles.loc[(times >= london.starts_at) & (times < london.ends_at)]
+        rows = candles.loc[
+            times.map(
+                lambda timestamp: any(window.contains(timestamp.to_pydatetime()) for window in sweep_windows)
+            )
+        ]
         events: list[SessionSweepEvent] = []
         for index, row in rows.iterrows():
             timestamp = times.loc[index].to_pydatetime()
