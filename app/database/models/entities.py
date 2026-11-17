@@ -132,6 +132,14 @@ class Signal(Base):
     entry_max: Mapped[Decimal] = mapped_column(Financial, nullable=False)
     stop_loss: Mapped[Decimal] = mapped_column(Financial, nullable=False)
     take_profit: Mapped[Decimal] = mapped_column(Financial, nullable=False)
+    take_profit_1: Mapped[Decimal | None] = mapped_column(Financial)
+    take_profit_2: Mapped[Decimal | None] = mapped_column(Financial)
+    take_profit_3: Mapped[Decimal | None] = mapped_column(Financial)
+    trading_session: Mapped[str | None] = mapped_column(String(32))
+    strategy_name: Mapped[str | None] = mapped_column(String(64))
+    performance_metadata: Mapped[dict[str, Any]] = mapped_column(
+        StructuredJSON, nullable=False, default=dict
+    )
     risk_reward: Mapped[Decimal] = mapped_column(Financial, nullable=False)
     confidence: Mapped[Decimal | None] = mapped_column(Numeric(5, 4))
     generated_at: Mapped[datetime] = mapped_column(
@@ -211,6 +219,53 @@ class TradeOutcome(Base):
     r_multiple: Mapped[Decimal] = mapped_column(Financial, nullable=False)
     closed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     notes: Mapped[str | None] = mapped_column(Text)
+
+
+class TradeExit(Base):
+    """Immutable partial-exit event for an actual or simulated trade."""
+
+    __tablename__ = "trade_exits"
+    __table_args__ = (
+        UniqueConstraint("performance_trade_id", "target", name="uq_trade_exits_target"),
+    )
+
+    id: Mapped[UUID] = uuid_column()
+    performance_trade_id: Mapped[UUID] = mapped_column(
+        ForeignKey("performance_trades.id"), nullable=False
+    )
+    target: Mapped[str] = mapped_column(String(8), nullable=False)
+    price: Mapped[Decimal] = mapped_column(Financial, nullable=False)
+    allocation: Mapped[Decimal] = mapped_column(Numeric(8, 6), nullable=False)
+    realized_r: Mapped[Decimal] = mapped_column(Financial, nullable=False)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    source: Mapped[str] = mapped_column(String(16), nullable=False)
+
+
+class PerformanceTrade(Base):
+    """Auditable performance record, explicitly actual or simulated."""
+
+    __tablename__ = "performance_trades"
+    __table_args__ = (
+        UniqueConstraint("signal_id", "source", name="uq_performance_trade_signal_source"),
+        Index("ix_performance_trades_closed_at", "closed_at"),
+    )
+
+    id: Mapped[UUID] = uuid_column()
+    signal_id: Mapped[UUID] = mapped_column(ForeignKey("signals.id"), nullable=False)
+    execution_id: Mapped[UUID | None] = mapped_column(ForeignKey("user_executions.id"))
+    broker_ticket: Mapped[str | None] = mapped_column(String(64), unique=True)
+    source: Mapped[str] = mapped_column(String(16), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    outcome: Mapped[str] = mapped_column(String(16), nullable=False)
+    entry_price: Mapped[Decimal | None] = mapped_column(Financial)
+    realized_pnl: Mapped[Decimal | None] = mapped_column(Financial)
+    realized_r: Mapped[Decimal | None] = mapped_column(Financial)
+    opened_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    performance_metadata: Mapped[dict[str, Any]] = mapped_column(
+        "metadata",
+        StructuredJSON, nullable=False, default=dict
+    )
 
 
 class AiModelRun(Base):
