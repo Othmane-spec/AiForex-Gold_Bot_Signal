@@ -15,4 +15,5 @@ dist/
 .vscode/
 dashboard/node_modules/
 dashboard/.next/
+logs/
 *.db
