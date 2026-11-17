@@ -23,7 +23,15 @@ def test_session_engine_applies_london_dst() -> None:
 
 
 def test_session_engine_calculates_asian_range_and_sweep() -> None:
-    times = pd.date_range("2026-01-15 00:00", periods=4, freq="15min", tz="UTC")
+    times = pd.to_datetime(
+        [
+            "2026-01-15 00:00",
+            "2026-01-15 00:15",
+            "2026-01-15 06:45",
+            "2026-01-15 13:15",
+        ],
+        utc=True,
+    )
     candles = pd.DataFrame(
         {
             "open": [100, 101, 102, 103],
@@ -41,7 +49,8 @@ def test_session_engine_calculates_asian_range_and_sweep() -> None:
     assert asian is not None
     assert asian.high is not None
     assert asian.low is not None
-    assert asian.range_points == Decimal("6")
+    assert asian.range_points == Decimal("4")
+    assert any(event.direction == "BEARISH" for event in context.sweeps)
 
 
 def test_take_profit_engine_uses_safe_targets_and_allocations() -> None:
