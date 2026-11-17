@@ -4,7 +4,7 @@ from functools import lru_cache
 from typing import Annotated
 
 from pydantic import AliasChoices, Field, SecretStr, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     app_name: str = "AI Forex & Gold Trading Bot"
     environment: str = "development"
     log_level: str = "INFO"
+    log_file: str = "logs/bot.log"
     api_host: str = "127.0.0.1"
     api_port: Annotated[int, Field(ge=1, le=65535)] = 8000
 
@@ -28,6 +29,10 @@ class Settings(BaseSettings):
     mt5_symbol_mappings: str = "XAUUSD=XAUUSD"
     market_data_lookback_candles: Annotated[int, Field(ge=2, le=5000)] = 200
     market_data_scheduler_poll_seconds: Annotated[float, Field(gt=0, le=60)] = 1.0
+    news_status: str = Field(
+        default="UNAVAILABLE",
+        validation_alias=AliasChoices("NEWS_STATUS", "BOT_NEWS_STATUS"),
+    )
     anthropic_api_key: SecretStr | None = None
     openai_api_key: SecretStr | None = None
     ai_primary_provider: str = Field(
@@ -94,7 +99,8 @@ class Settings(BaseSettings):
     )
     gemini_api_key: SecretStr | None = None
     telegram_bot_token: SecretStr | None = None
-    telegram_allowed_user_ids: tuple[int, ...] = ()
+    telegram_allowed_user_ids: Annotated[tuple[int, ...], NoDecode] = ()
+    telegram_chat_ids: Annotated[tuple[int, ...], NoDecode] = ()
     dashboard_read_token: SecretStr | None = None
 
     @field_validator("enable_auto_execution")
@@ -126,7 +132,19 @@ class Settings(BaseSettings):
             raise ValueError(f"log_level must be one of {sorted(valid_levels)}")
         return normalized
 
-    @field_validator("telegram_allowed_user_ids", mode="before")
+    @field_validator("news_status")
+    @classmethod
+    def validate_news_status(cls, value: str) -> str:
+        """Accept only explicit, fail-closed news states."""
+        normalized = value.strip().upper()
+        valid_states = {"CLEAR", "BLOCKED", "BLACKOUT", "UNAVAILABLE"}
+        if normalized not in valid_states:
+            raise ValueError(f"news_status must be one of {sorted(valid_states)}")
+        return normalized
+
+    @field_validator(
+        "telegram_allowed_user_ids", "telegram_chat_ids", mode="before"
+    )
     @classmethod
     def normalize_telegram_user_ids(cls, value: object) -> object:
         """Accept one Telegram user ID or a comma-separated list."""
@@ -163,6 +181,8 @@ class Settings(BaseSettings):
             mappings[canonical] = broker
         if not mappings:
             raise ValueError("BOT_MT5_SYMBOL_MAPPINGS must not be empty")
+        if set(mappings) != {"XAUUSD"}:
+            raise ValueError("only XAUUSD is supported by this application")
         return mappings
 
 
