@@ -92,7 +92,7 @@ class DeterministicSignalPipeline:
             values.m15,
             values.generated_at,
             atr=atr,
-            news_blackout=values.news_status.upper() in {"BLACKOUT", "BLOCKED"},
+            news_blackout=values.news_status.upper() != "CLEAR",
         )
 
         ta_engine = TechnicalAnalysisEngine(values.indicator_config)
@@ -224,6 +224,19 @@ class DeterministicSignalPipeline:
             take_profit=result.strategy.take_profit,
             risk_reward=result.risk.risk_reward or Decimal("0"),
             confidence=None,
+            take_profit_1=result.strategy.take_profit_1,
+            take_profit_2=result.strategy.take_profit_2,
+            take_profit_3=result.strategy.take_profit_3,
+            trading_session=result.strategy.trading_session,
+            strategy_name=result.strategy.strategy_name,
+            performance_metadata={
+                "partial_tp_allocations": [
+                    str(value) for value in result.strategy.partial_tp_allocations
+                ],
+                "rr_1": str(result.strategy.rr_1) if result.strategy.rr_1 is not None else None,
+                "rr_2": str(result.strategy.rr_2) if result.strategy.rr_2 is not None else None,
+                "rr_3": str(result.strategy.rr_3) if result.strategy.rr_3 is not None else None,
+            },
             generated_at=values.generated_at,
             expires_at=values.expires_at,
         )
