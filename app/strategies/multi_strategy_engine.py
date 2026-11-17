@@ -73,6 +73,7 @@ class MultiStrategyEngine:
             news_status=context.news_status,
             duplicate_setup=context.duplicate_setup,
             market_analysis=analysis,
+            session_context=context.session_context,
         )
 
         for strat in self._strategies:
@@ -179,6 +180,15 @@ class MultiStrategyEngine:
             market_regime=h1_regime,
             confidence_score=best_confluence.total_score,
             detailed_reasons=combined_reasons,
+            trading_session=best_decision.trading_session,
+            take_profit_1=best_decision.take_profit_1,
+            take_profit_2=best_decision.take_profit_2,
+            take_profit_3=best_decision.take_profit_3,
+            rr_1=best_decision.rr_1,
+            rr_2=best_decision.rr_2,
+            rr_3=best_decision.rr_3,
+            partial_tp_allocations=best_decision.partial_tp_allocations,
+            trade_management_notes=best_decision.trade_management_notes,
         )
 
     @staticmethod
