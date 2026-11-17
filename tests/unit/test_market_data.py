@@ -2,6 +2,8 @@
 
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -13,6 +15,8 @@ from app.market_data.errors import (
     MarketDataUnavailableError,
     SymbolMappingError,
 )
+from app.market_data.errors import MT5ConnectionError
+from app.market_data.mt5_connector import MetaTrader5Connector
 from app.market_data.symbol_mapper import SymbolMapper
 from app.market_data.types import Candle, Tick
 
@@ -138,3 +142,52 @@ def test_validator_allows_daily_rollover_break() -> None:
     candles = [_candle(mon_pre), _candle(mon_post)]
     validated = DataValidator().validate_gaps(candles)
     assert len(validated) == 2
+
+
+def test_mt5_connector_reuses_connection_and_selects_symbol() -> None:
+    initialize = Mock(return_value=True)
+    fake_mt5 = SimpleNamespace(
+        initialize=initialize,
+        shutdown=Mock(),
+        symbol_select=Mock(return_value=True),
+        symbol_info_tick=lambda symbol: SimpleNamespace(
+            time=int(datetime(2026, 1, 5, 12, tzinfo=UTC).timestamp()),
+            bid=2000.0,
+            ask=2000.2,
+        ),
+        TIMEFRAME_M15=15,
+        copy_rates_range=lambda *args: [],
+        last_error=lambda: (1, "failed"),
+    )
+    connector = MetaTrader5Connector()
+
+    with patch("app.market_data.mt5_connector.importlib.import_module", return_value=fake_mt5):
+        connector.get_rates(
+            "XAUUSDm",
+            "M15",
+            datetime(2026, 1, 5, 12, tzinfo=UTC),
+            datetime(2026, 1, 5, 13, tzinfo=UTC),
+        )
+        connector.get_tick("XAUUSDm")
+
+    assert connector._connected is True
+    assert initialize.call_count == 1
+    assert fake_mt5.symbol_select.call_count == 2
+
+
+def test_mt5_connector_raises_when_symbol_selection_fails() -> None:
+    fake_mt5 = SimpleNamespace(
+        initialize=lambda: True,
+        symbol_select=lambda symbol, enabled: False,
+        last_error=lambda: (1, "failed"),
+    )
+    connector = MetaTrader5Connector()
+
+    with patch("app.market_data.mt5_connector.importlib.import_module", return_value=fake_mt5):
+        with pytest.raises(MT5ConnectionError, match="select MT5 symbol"):
+            connector.get_rates(
+                "XAUUSDm",
+                "M15",
+                datetime(2026, 1, 5, 12, tzinfo=UTC),
+                datetime(2026, 1, 5, 13, tzinfo=UTC),
+            )
