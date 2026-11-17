@@ -6,7 +6,12 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.database.models.entities import Signal, TradeOutcome, UserExecution
+from app.database.models.entities import (
+    PerformanceTrade,
+    Signal,
+    TradeOutcome,
+    UserExecution,
+)
 from app.signals.state import (
     ExecutionRecord,
     OutcomeRecord,
@@ -100,6 +105,29 @@ class SqlAlchemySignalStore:
                 execution.entry_price = record.execution.entry_price
                 execution.broker_ticket = record.execution.broker_ticket
                 execution.executed_at = record.execution.confirmed_at
+        performance_trade = self._session.scalar(
+            select(PerformanceTrade).where(
+                PerformanceTrade.signal_id == record.signal_id,
+                PerformanceTrade.source == "ACTUAL",
+            )
+        )
+        if record.execution is not None and performance_trade is None:
+            performance_trade = PerformanceTrade(
+                signal_id=record.signal_id,
+                execution_id=execution.id if execution is not None else None,
+                source="ACTUAL",
+                status="OPEN",
+                outcome="OPEN",
+                entry_price=record.execution.entry_price,
+                opened_at=record.execution.confirmed_at,
+                performance_metadata={},
+            )
+            self._session.add(performance_trade)
+            self._session.flush()
+        elif performance_trade is not None and execution is not None:
+            performance_trade.execution_id = execution.id
+            performance_trade.entry_price = execution.entry_price
+            performance_trade.opened_at = execution.executed_at
         if record.outcome is not None:
             if execution is None:
                 raise ValueError("an outcome requires a recorded execution")
@@ -125,3 +153,10 @@ class SqlAlchemySignalStore:
                 outcome.pnl = record.outcome.pnl
                 outcome.r_multiple = record.outcome.r_multiple
                 outcome.closed_at = record.outcome.closed_at
+            if performance_trade is None:
+                raise ValueError("an outcome requires a performance trade")
+            performance_trade.status = "CLOSED"
+            performance_trade.outcome = record.outcome.label.upper()
+            performance_trade.realized_pnl = record.outcome.pnl
+            performance_trade.realized_r = record.outcome.r_multiple
+            performance_trade.closed_at = record.outcome.closed_at
