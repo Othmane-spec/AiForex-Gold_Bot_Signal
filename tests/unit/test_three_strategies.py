@@ -3,7 +3,7 @@
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 import pandas as pd
-import pytest
+from unittest.mock import patch
 
 from app.analysis.market_structure import MarketStructure
 from app.analysis.sr_detector import SupportResistanceZone
@@ -12,6 +12,7 @@ from app.analysis.ta_engine import (
     MarketRegimeClassification,
     VolatilityState,
 )
+from app.analysis.smc_detector import LiquiditySweepResult, MarketStructureShiftResult
 from app.strategies.base_strategy import StrategyContext
 from app.strategies.breakout_retest import BreakoutRetestStrategy
 from app.strategies.ema_pullback import EMAPullbackStrategy
@@ -317,4 +318,160 @@ def test_ema_pullback_sell_handles_float_bid_ask_without_type_error():
         assert isinstance(decision.stop_loss, Decimal)
         assert isinstance(decision.take_profit, Decimal)
         assert isinstance(decision.risk_reward, Decimal)
+
+
+def test_strategy1_ema_pullback_sell_uses_bid_entry() -> None:
+    analysis = create_mock_market_analysis(
+        trend="BEARISH",
+        regime="BEARISH_TREND",
+        current_close=2020.0,
+    )
+    h1 = analysis.h1_indicators.copy()
+    h1.loc[:, "ema_50"] = 2030.0
+    h1.loc[:, "ema_200"] = 2040.0
+    h1.loc[:, "close"] = 2020.0
+    m15 = analysis.m15_indicators.copy()
+    m15.loc[:, "ema_20"] = 2019.5
+    m15.loc[:, "ema_50"] = 2022.0
+    m15.loc[:, "open"] = 2022.0
+    m15.loc[:, "high"] = 2022.0
+    m15.loc[:, "close"] = 2020.0
+    sell_analysis = MarketAnalysis(
+        symbol=analysis.symbol,
+        h1_regime=analysis.h1_regime,
+        m15_regime=analysis.m15_regime,
+        h1_structure=analysis.h1_structure,
+        m15_structure=analysis.m15_structure,
+        h1_indicators=h1,
+        m15_indicators=m15,
+        sr_zones=analysis.sr_zones,
+        consolidation=analysis.consolidation,
+        liquidity_pools=analysis.liquidity_pools,
+        fair_value_gaps=analysis.fair_value_gaps,
+        current_bid=Decimal("2019.80"),
+        current_ask=Decimal("2020.00"),
+        current_spread=Decimal("0.20"),
+        generated_at=analysis.generated_at,
+    )
+    context = StrategyContext(
+        symbol="XAUUSD",
+        timeframe="M15",
+        bid=Decimal("2019.80"),
+        ask=Decimal("2020.00"),
+        spread=Decimal("0.20"),
+        max_spread=Decimal("0.50"),
+        atr=Decimal("5.0"),
+        min_risk_reward=Decimal("2.0"),
+        h1_structure=sell_analysis.h1_structure,
+        m15_structure=sell_analysis.m15_structure,
+        m15_close=Decimal("2020.0"),
+        m15_pullback=True,
+        bullish_confirmation=False,
+        bearish_confirmation=True,
+        news_status="CLEAR",
+        market_analysis=sell_analysis,
+    )
+
+    decision = EMAPullbackStrategy().evaluate(context)
+
+    assert decision.decision == "SELL"
+    assert decision.entry_min == context.bid
+    assert decision.take_profit is not None
+    assert decision.take_profit < context.bid
+
+
+def test_strategy2_breakout_retest_sell() -> None:
+    analysis = create_mock_market_analysis(current_close=2025.0)
+    m15 = analysis.m15_indicators.copy()
+    m15.loc[:, "open"] = 2027.0
+    m15.loc[:, "close"] = 2025.0
+    m15.loc[:, "high"] = 2030.0
+    m15.loc[:, "tick_volume"] = 250
+    m15.iloc[-2, m15.columns.get_loc("tick_volume")] = 300
+    support = SupportResistanceZone(
+        level_type="SUPPORT",
+        price_level=2030.0,
+        price_min=2029.0,
+        price_max=2031.0,
+        touches=3,
+        timeframe="H1",
+    )
+    sell_analysis = MarketAnalysis(
+        symbol=analysis.symbol,
+        h1_regime=analysis.h1_regime,
+        m15_regime=analysis.m15_regime,
+        h1_structure=analysis.h1_structure,
+        m15_structure=analysis.m15_structure,
+        h1_indicators=analysis.h1_indicators,
+        m15_indicators=m15,
+        sr_zones=(support,),
+        consolidation=analysis.consolidation,
+        liquidity_pools=analysis.liquidity_pools,
+        fair_value_gaps=analysis.fair_value_gaps,
+        current_bid=analysis.current_bid,
+        current_ask=analysis.current_ask,
+        current_spread=analysis.current_spread,
+        generated_at=analysis.generated_at,
+    )
+    context = StrategyContext(
+        symbol="XAUUSD",
+        timeframe="M15",
+        bid=Decimal("2024.80"),
+        ask=Decimal("2025.00"),
+        spread=Decimal("0.20"),
+        max_spread=Decimal("0.50"),
+        atr=Decimal("5.0"),
+        min_risk_reward=Decimal("2.0"),
+        h1_structure=sell_analysis.h1_structure,
+        m15_structure=sell_analysis.m15_structure,
+        m15_close=Decimal("2025.0"),
+        m15_pullback=False,
+        bullish_confirmation=False,
+        bearish_confirmation=True,
+        news_status="CLEAR",
+        market_analysis=sell_analysis,
+    )
+
+    decision = BreakoutRetestStrategy().evaluate(context)
+
+    assert decision.decision == "SELL"
+    assert decision.stop_loss is not None
+    assert decision.stop_loss > context.bid
+
+
+def test_strategy3_liquidity_sweep_mss_sell() -> None:
+    analysis = create_mock_market_analysis(current_close=2025.0)
+    sweep = LiquiditySweepResult("BEARISH", 2030.0, 2035.0, 47, 2025.0)
+    mss = MarketStructureShiftResult("BEARISH", 2028.0, 2025.0, 48)
+    context = StrategyContext(
+        symbol="XAUUSD",
+        timeframe="M15",
+        bid=Decimal("2024.80"),
+        ask=Decimal("2025.00"),
+        spread=Decimal("0.20"),
+        max_spread=Decimal("0.50"),
+        atr=Decimal("5.0"),
+        min_risk_reward=Decimal("2.0"),
+        h1_structure=analysis.h1_structure,
+        m15_structure=analysis.m15_structure,
+        m15_close=Decimal("2025.0"),
+        m15_pullback=False,
+        bullish_confirmation=False,
+        bearish_confirmation=True,
+        news_status="CLEAR",
+        market_analysis=analysis,
+    )
+
+    with patch(
+        "app.strategies.liquidity_sweep_mss.detect_liquidity_sweep",
+        return_value=sweep,
+    ), patch(
+        "app.strategies.liquidity_sweep_mss.detect_market_structure_shift",
+        return_value=mss,
+    ):
+        decision = LiquiditySweepMSSStrategy().evaluate(context)
+
+    assert decision.decision == "SELL"
+    assert decision.take_profit is not None
+    assert decision.take_profit < context.bid
 
