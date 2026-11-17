@@ -2,6 +2,7 @@
 
 import importlib
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Protocol, cast
@@ -33,6 +34,24 @@ class MT5Gateway(Protocol):
     def get_account_snapshot(self) -> AccountSnapshot:
         """Retrieve account state needed by risk controls."""
 
+    def get_closed_trades(self, start: datetime, end: datetime) -> Sequence["BrokerClosedTrade"]:
+        """Retrieve grouped broker positions that closed in the interval."""
+
+
+@dataclass(frozen=True, slots=True)
+class BrokerClosedTrade:
+    """Normalized MT5 position close, including realized broker PnL."""
+
+    position_id: str
+    ticket: str
+    symbol: str
+    direction: str
+    entry_price: Decimal
+    exit_price: Decimal
+    volume: Decimal
+    pnl: Decimal
+    closed_at: datetime
+
 
 class MetaTrader5Connector:
     """Concrete adapter around the MetaTrader5 Python package."""
@@ -40,6 +59,7 @@ class MetaTrader5Connector:
     def __init__(self, terminal_path: str | None = None) -> None:
         self._terminal_path = terminal_path
         self._mt5: Any | None = None
+        self._connected = False
 
     def ensure_connected(self) -> None:
         """Load and initialize MT5, raising an explicit connection error."""
@@ -53,6 +73,15 @@ class MetaTrader5Connector:
             self._mt5 = mt5
 
         mt5 = self._require_mt5()
+        if self._connected:
+            terminal_info_fn = getattr(mt5, "terminal_info", None)
+            if terminal_info_fn is not None:
+                term = terminal_info_fn()
+                if term is None or not getattr(term, "connected", True):
+                    self._connected = False
+            if self._connected:
+                return
+
         initialize = mt5.initialize
         connected = (
             initialize(self._terminal_path)
@@ -60,8 +89,26 @@ class MetaTrader5Connector:
             else initialize()
         )
         if not connected:
+            self._connected = False
             error = mt5.last_error()
             raise MT5ConnectionError(f"MT5 initialization failed: {error}")
+        self._connected = True
+
+    def _ensure_symbol_selected(self, symbol: str) -> None:
+        """Make the broker symbol available to the terminal before querying it."""
+        mt5 = self._require_mt5()
+        info_fn = getattr(mt5, "symbol_info", None)
+        if info_fn is not None:
+            info = info_fn(symbol)
+            if info is not None and (getattr(info, "visible", False) or getattr(info, "select", False)):
+                return
+        if not mt5.symbol_select(symbol, True):
+            if info_fn is not None:
+                info = info_fn(symbol)
+                if info is not None and (getattr(info, "visible", False) or getattr(info, "select", False)):
+                    return
+            self._connected = False
+            raise MT5ConnectionError(f"failed to select MT5 symbol {symbol}")
 
     def _require_mt5(self) -> Any:
         """Return the loaded package after ensuring it exists."""
@@ -73,11 +120,13 @@ class MetaTrader5Connector:
         """Close the MT5 terminal connection if the package was loaded."""
         if self._mt5 is not None:
             self._mt5.shutdown()
+        self._connected = False
 
     def get_ticks(self, symbol: str, start: datetime, end: datetime) -> Sequence[Any]:
         """Retrieve raw ticks after checking terminal availability."""
         self.ensure_connected()
         mt5 = self._require_mt5()
+        self._ensure_symbol_selected(symbol)
         ticks = mt5.copy_ticks_range(symbol, start, end, mt5.COPY_TICKS_ALL)
         if ticks is None:
             raise MT5ConnectionError(f"tick retrieval failed for {symbol}")
@@ -105,6 +154,7 @@ class MetaTrader5Connector:
             raise ValueError(f"unsupported MT5 timeframe: {timeframe}")
         self.ensure_connected()
         mt5 = self._require_mt5()
+        self._ensure_symbol_selected(symbol)
         timeframe_constant = getattr(mt5, f"TIMEFRAME_{timeframe.upper()}", None)
         if timeframe_constant is None:
             raise ValueError(f"unsupported MT5 timeframe: {timeframe}")
@@ -115,6 +165,7 @@ class MetaTrader5Connector:
 
         rates = mt5.copy_rates_range(symbol, timeframe_constant, query_start, query_end)
         if rates is None:
+            self._connected = False
             raise MT5ConnectionError(
                 f"candle retrieval failed for {symbol}/{timeframe}"
             )
@@ -130,6 +181,7 @@ class MetaTrader5Connector:
         """Retrieve and normalize the current bid/ask tick to UTC."""
         self.ensure_connected()
         mt5 = self._require_mt5()
+        self._ensure_symbol_selected(symbol)
         raw_tick = mt5.symbol_info_tick(symbol)
         if raw_tick is None:
             raise MT5ConnectionError(f"current tick unavailable for {symbol}")
@@ -145,6 +197,7 @@ class MetaTrader5Connector:
         """Retrieve broker symbol properties."""
         self.ensure_connected()
         mt5 = self._require_mt5()
+        self._ensure_symbol_selected(symbol)
         info = mt5.symbol_info(symbol)
         if info is None:
             raise MT5ConnectionError(f"symbol specification unavailable for {symbol}")
@@ -182,3 +235,54 @@ class MetaTrader5Connector:
             margin_free=Decimal(str(info.margin_free)),
             captured_at=datetime.now(UTC),
         )
+
+    def get_closed_trades(
+        self, start: datetime, end: datetime
+    ) -> Sequence[BrokerClosedTrade]:
+        """Group MT5 entry/exit deals by position while preserving broker PnL."""
+        self.ensure_connected()
+        mt5 = self._require_mt5()
+        deals = mt5.history_deals_get(start, end)
+        if deals is None:
+            raise MT5ConnectionError("MT5 deal history retrieval failed")
+        grouped: dict[str, list[Any]] = {}
+        for deal in deals:
+            position_id = str(getattr(deal, "position_id", ""))
+            if position_id:
+                grouped.setdefault(position_id, []).append(deal)
+        result: list[BrokerClosedTrade] = []
+        for position_id, position_deals in grouped.items():
+            exits = [
+                deal for deal in position_deals
+                if getattr(deal, "entry", None) == getattr(mt5, "DEAL_ENTRY_OUT", 1)
+            ]
+            entries = [
+                deal for deal in position_deals
+                if getattr(deal, "entry", None) == getattr(mt5, "DEAL_ENTRY_IN", 0)
+            ]
+            if not exits or not entries:
+                continue
+            entry = entries[0]
+            exit_deal = exits[-1]
+            direction = "BUY" if getattr(entry, "type", None) == getattr(mt5, "DEAL_TYPE_BUY", 0) else "SELL"
+            result.append(
+                BrokerClosedTrade(
+                    position_id=position_id,
+                    ticket=str(getattr(exit_deal, "ticket", position_id)),
+                    symbol=str(getattr(exit_deal, "symbol", "")),
+                    direction=direction,
+                    entry_price=Decimal(str(getattr(entry, "price", 0))),
+                    exit_price=Decimal(str(getattr(exit_deal, "price", 0))),
+                    volume=Decimal(str(sum(float(getattr(deal, "volume", 0)) for deal in exits))),
+                    pnl=Decimal(str(sum(
+                        float(getattr(deal, "profit", 0))
+                        + float(getattr(deal, "commission", 0))
+                        + float(getattr(deal, "swap", 0))
+                        for deal in exits
+                    ))),
+                    closed_at=datetime.fromtimestamp(
+                        int(getattr(exit_deal, "time", 0)), tz=UTC
+                    ),
+                )
+            )
+        return result
