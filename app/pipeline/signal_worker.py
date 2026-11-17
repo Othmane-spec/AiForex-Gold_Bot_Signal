@@ -73,7 +73,7 @@ class WorkerEvaluationRequest:
 class WorkerEvaluationResult:
     """Outcome of one end-to-end symbol evaluation."""
 
-    status: str  # "SIGNAL_DISPATCHED", "NO_TRADE", "RISK_REJECTED", "AI_REJECTED"
+    status: str  # "SIGNAL_DISPATCHED", "TELEGRAM_FAILED", "NO_TRADE", "RISK_REJECTED", "AI_REJECTED"
     reason: str
     deterministic_result: SignalPipelineResult
     consensus: ConsensusResult | None = None
@@ -275,6 +275,33 @@ class SignalGenerationWorker:
                         chat_id,
                         exc,
                     )
+
+        if (
+            self._notification_service is not None
+            and self._telegram_chat_ids
+            and signal is not None
+            and notifications_sent != len(self._telegram_chat_ids)
+        ):
+            return WorkerEvaluationResult(
+                status="TELEGRAM_FAILED",
+                reason=(
+                    f"signal validated but delivered to {notifications_sent}/"
+                    f"{len(self._telegram_chat_ids)} Telegram chats"
+                ),
+                deterministic_result=deterministic_result,
+                consensus=consensus_result,
+                signal=signal,
+                notifications_sent=notifications_sent,
+            )
+
+        if (
+            signal is not None
+            and self._notification_service is not None
+            and self._telegram_chat_ids
+            and notifications_sent == len(self._telegram_chat_ids)
+        ):
+            signal.status = "SENT"
+            session.flush()
 
         return WorkerEvaluationResult(
             status="SIGNAL_DISPATCHED",
