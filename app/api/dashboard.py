@@ -1,6 +1,6 @@
 """Authenticated, read-only dashboard API."""
 
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from secrets import compare_digest
 from typing import Annotated
@@ -12,8 +12,23 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.database.models.entities import RiskAssessment, Signal, Symbol
+from app.database.models.entities import (
+    MarketCandle,
+    PerformanceTrade,
+    RiskAssessment,
+    Signal,
+    Symbol,
+    TradeExit,
+    TradeOutcome,
+    UserExecution,
+)
 from app.database.session import create_session_factory
+from app.learning.loss_analyzer import ForensicLossAnalyzer
+from app.learning.parameter_advisor import ParameterAdvisor
+from app.learning.pattern_detector import PatternDetector
+from app.learning.tp_sl_backtester import TpSlBacktestEngine
+from app.logging_config import get_recent_logs
+from app.performance.metrics import MetricTrade, calculate_metrics
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
 
@@ -46,6 +61,166 @@ class DashboardSignalPage(BaseModel):
     total: int
     limit: int
     offset: int
+
+
+class DashboardPerformancePoint(BaseModel):
+    """One daily closed-trade performance point."""
+
+    date: str
+    pnl: Decimal
+    wins: int
+    losses: int
+
+
+class DashboardPerformance(BaseModel):
+    """Aggregated performance from actual or simulated trades."""
+
+    days: int
+    total_closed: int
+    wins: int
+    losses: int
+    win_rate: Decimal
+    total_pnl: Decimal
+    average_r_multiple: Decimal
+    daily: list[DashboardPerformancePoint]
+    profit_factor: Decimal = Decimal("0")
+    maximum_drawdown_r: Decimal = Decimal("0")
+    break_even: int = 0
+    partial_wins: int = 0
+    open_trades: int = 0
+    expired_signals: int = 0
+    cancelled_trades: int = 0
+    source: str = "ALL"
+    tp1_hit_rate: Decimal = Decimal("0")
+    tp2_hit_rate: Decimal = Decimal("0")
+    tp3_hit_rate: Decimal = Decimal("0")
+    sl_hit_rate: Decimal = Decimal("0")
+    total_entered: int = 0
+    unique_setups_count: int = 0
+    unique_win_rate: Decimal = Decimal("0")
+    unique_net_r: Decimal = Decimal("0")
+
+
+class DashboardTrade(BaseModel):
+    """Auditable performance row for the dashboard history table."""
+
+    id: UUID
+    signal_id: UUID
+    source: str
+    status: str
+    outcome: str
+    strategy: str | None
+    session: str | None
+    direction: str
+    entry_price: Decimal | None = None
+    stop_loss: Decimal | None = None
+    take_profit_1: Decimal | None = None
+    take_profit_2: Decimal | None = None
+    take_profit_3: Decimal | None = None
+    tp1_hit: str = "NOT HIT"
+    tp2_hit: str = "NOT HIT"
+    tp3_hit: str = "NOT HIT"
+    sl_hit: str = "NOT HIT"
+    realized_pnl: Decimal | None = None
+    realized_r: Decimal | None = None
+    opened_at: datetime | None = None
+    closed_at: datetime | None = None
+
+
+class DashboardBreakdown(BaseModel):
+    """Performance aggregate grouped by strategy or trading session."""
+
+    group: str
+    total_trades: int
+    wins: int
+    losses: int
+    win_rate: Decimal
+    profit_factor: Decimal
+    average_r: Decimal
+
+
+class DashboardLogEntry(BaseModel):
+    """Safe operational log entry for the dashboard."""
+
+    timestamp: datetime
+    level: str
+    logger: str
+    message: str
+
+
+class DashboardLossReport(BaseModel):
+    """Forensic autopsy of a single losing trade."""
+
+    trade_id: str
+    signal_id: str
+    symbol: str
+    direction: str
+    strategy_name: str
+    session_name: str
+    opened_at: datetime
+    closed_at: datetime
+    entry_price: Decimal
+    stop_loss: Decimal
+    mfe: Decimal
+    mae: Decimal
+    realized_r: Decimal
+    sl_distance_points: Decimal
+    atr_at_entry: Decimal
+    sl_to_atr_ratio: Decimal
+    primary_failure_factor: str
+    contributing_factors: list[str]
+    evidence: dict
+
+
+class DashboardPattern(BaseModel):
+    """Statistically validated recurring failure pattern."""
+
+    pattern_id: str
+    name: str
+    description: str
+    sample_support: int
+    correlation_pct: Decimal
+    is_statistically_significant: bool
+    affected_strategies: list[str]
+    affected_sessions: list[str]
+    recommendation_summary: str
+
+
+class DashboardRecommendation(BaseModel):
+    """Bounded strategy parameter recommendation."""
+
+    recommendation_id: str
+    strategy_name: str
+    parameter_name: str
+    current_value: str
+    recommended_value: str
+    reasoning: str
+    in_sample_win_rate: Decimal
+    out_of_sample_win_rate: Decimal
+    in_sample_profit_factor: Decimal
+    out_of_sample_profit_factor: Decimal
+    requires_human_approval: bool
+    approved: bool
+
+
+class DashboardTpSlScenario(BaseModel):
+    """Backtesting scenario comparing TP allocations and SL trailing."""
+
+    scenario_name: str
+    allocations: list[Decimal]
+    sl_management_mode: str
+    total_trades: int
+    wins: int
+    losses: int
+    tp1_hit_rate: Decimal
+    tp2_hit_rate: Decimal
+    tp3_hit_rate: Decimal
+    sl_hit_rate: Decimal
+    win_rate: Decimal
+    net_r: Decimal
+    profit_factor: Decimal
+    average_r: Decimal
+
 
 
 def _require_dashboard_token(
@@ -82,7 +257,7 @@ def list_signals(
     status_filter: Annotated[str | None, Query(alias="status")] = None,
     deduplicate: Annotated[bool, Query()] = True,
 ) -> DashboardSignalPage:
-    """Return sanitized signals for the operational dashboard with optional deduplication."""
+    """Return sanitized signals with optional deduplication."""
     session = _dashboard_session()
     try:
         base_query = (
@@ -96,7 +271,7 @@ def list_signals(
         base_query = base_query.order_by(Signal.generated_at.desc())
 
         if deduplicate:
-            # Query recent signals and deduplicate repeating signals within same hour & price cluster
+            # Deduplicate repeating signals within an hour and price cluster.
             all_rows = session.execute(base_query.limit(200)).all()
             deduped_rows = []
             seen_signatures: set[str] = set()
@@ -104,7 +279,10 @@ def list_signals(
             for signal, symbol, risk in all_rows:
                 round_entry = round(float(signal.entry_min), 1)
                 time_bucket = signal.generated_at.strftime("%Y-%m-%d-%H")
-                sig = f"{symbol.canonical_name}:{signal.direction}:{round_entry}:{time_bucket}"
+                sig = (
+                    f"{symbol.canonical_name}:{signal.direction}:"
+                    f"{round_entry}:{time_bucket}"
+                )
                 if sig in seen_signatures:
                     continue
                 seen_signatures.add(sig)
@@ -146,3 +324,579 @@ def list_signals(
         )
     finally:
         session.close()
+
+
+@router.get(
+    "/performance",
+    response_model=DashboardPerformance,
+    dependencies=[Depends(_require_dashboard_token)],
+)
+def get_performance(
+    days: Annotated[int, Query(ge=1, le=365)] = 30,
+    source: Annotated[str, Query()] = "ALL",
+    strategy: Annotated[str | None, Query()] = None,
+    session_name: Annotated[str | None, Query(alias="session")] = None,
+    direction: Annotated[str | None, Query()] = None,
+    outcome: Annotated[str | None, Query()] = None,
+) -> DashboardPerformance:
+    """Return auditable performance aggregates with explicit filters."""
+    session = _dashboard_session()
+    try:
+        source = source.upper()
+        if source not in {"ACTUAL", "SIMULATED", "ALL"}:
+            raise HTTPException(status_code=400, detail="invalid performance source")
+        cutoff = datetime.now(UTC) - timedelta(days=days)
+
+        query = (
+            select(PerformanceTrade, Signal)
+            .join(Signal, Signal.id == PerformanceTrade.signal_id)
+        )
+        if source != "ALL":
+            query = query.where(PerformanceTrade.source == source)
+        if strategy:
+            query = query.where(Signal.strategy_name == strategy)
+        if session_name:
+            query = query.where(Signal.trading_session == session_name)
+        if direction:
+            query = query.where(Signal.direction == direction.upper())
+        if outcome:
+            query = query.where(PerformanceTrade.outcome == outcome.upper())
+
+        rows = session.execute(query).all()
+        all_trades = [trade for trade, _ in rows]
+
+        closed_trades = [
+            t for t in all_trades
+            if t.status == "CLOSED" and (t.closed_at is None or t.closed_at >= cutoff)
+        ]
+        open_trades = sum(1 for t in all_trades if t.status == "OPEN")
+        expired_signals = sum(1 for t in all_trades if t.status == "EXPIRED")
+        total_closed = len(closed_trades)
+
+        wins = sum(1 for t in closed_trades if t.outcome == "WIN")
+        partial_wins = sum(1 for t in closed_trades if t.outcome == "PARTIAL_WIN")
+        losses = sum(1 for t in closed_trades if t.outcome == "LOSS")
+        break_even = sum(1 for t in closed_trades if t.outcome == "BREAK_EVEN")
+
+        total_winning = wins + partial_wins
+        win_rate = (
+            Decimal(total_winning) / Decimal(total_closed) * Decimal("100")
+            if total_closed
+            else Decimal("0")
+        )
+
+        total_pnl = sum(
+            (t.realized_pnl or (t.realized_r * Decimal("500") if t.realized_r is not None else Decimal("0")) for t in closed_trades),
+            Decimal("0"),
+        )
+        average_r = (
+            sum((t.realized_r for t in closed_trades if t.realized_r is not None), Decimal("0"))
+            / Decimal(total_closed)
+            if total_closed
+            else Decimal("0")
+        )
+
+        # TP hit rates across entered trades
+        entered_trades = [t for t in all_trades if t.status != "EXPIRED"]
+        total_entered = len(entered_trades)
+        entered_ids = [t.id for t in entered_trades]
+        exits_by_trade: dict[UUID, set[str]] = {}
+        if entered_ids:
+            exits = session.scalars(select(TradeExit).where(TradeExit.performance_trade_id.in_(entered_ids))).all()
+            for e in exits:
+                exits_by_trade.setdefault(e.performance_trade_id, set()).add(e.target)
+
+        tp1_count = sum(1 for tid in entered_ids if "TP1" in exits_by_trade.get(tid, set()))
+        tp2_count = sum(1 for tid in entered_ids if "TP2" in exits_by_trade.get(tid, set()))
+        tp3_count = sum(1 for tid in entered_ids if "TP3" in exits_by_trade.get(tid, set()))
+        sl_count = sum(1 for tid in entered_ids if "SL" in exits_by_trade.get(tid, set()))
+
+        tp1_hit_rate = (Decimal(tp1_count) / Decimal(total_entered) * Decimal("100")) if total_entered else Decimal("0")
+        tp2_hit_rate = (Decimal(tp2_count) / Decimal(total_entered) * Decimal("100")) if total_entered else Decimal("0")
+        tp3_hit_rate = (Decimal(tp3_count) / Decimal(total_entered) * Decimal("100")) if total_entered else Decimal("0")
+        sl_hit_rate = (Decimal(sl_count) / Decimal(total_entered) * Decimal("100")) if total_entered else Decimal("0")
+
+        daily_data: dict[str, dict[str, Decimal | int]] = {}
+        for t in closed_trades:
+            if t.closed_at:
+                day = t.closed_at.date().isoformat()
+                point = daily_data.setdefault(day, {"pnl": Decimal("0"), "wins": 0, "losses": 0})
+                pnl = t.realized_pnl or (t.realized_r * Decimal("500") if t.realized_r is not None else Decimal("0"))
+                point["pnl"] = point["pnl"] + pnl
+                if t.outcome in ("WIN", "PARTIAL_WIN"):
+                    point["wins"] = point["wins"] + 1
+                elif t.outcome == "LOSS":
+                    point["losses"] = point["losses"] + 1
+
+        daily = [
+            DashboardPerformancePoint(
+                date=day,
+                pnl=point["pnl"],
+                wins=point["wins"],
+                losses=point["losses"],
+            )
+            for day, point in sorted(daily_data.items())
+        ]
+        metrics = calculate_metrics(
+            [
+                MetricTrade(
+                    t.outcome,
+                    t.realized_r or Decimal("0"),
+                    t.realized_pnl or (t.realized_r * Decimal("500") if t.realized_r is not None else None),
+                )
+                for t in closed_trades
+            ]
+        )
+
+        # Unique setups clustering (deduplicating concurrent repeat signals)
+        unique_setups: list[dict] = []
+        for t in sorted(closed_trades, key=lambda x: x.opened_at or datetime.min.replace(tzinfo=UTC)):
+            sig = next((s for trade_obj, s in rows if trade_obj.id == t.id), None)
+            direction_str = sig.direction if sig else "UNKNOWN"
+            matched_setup = False
+            for us in unique_setups:
+                time_diff = abs((t.opened_at - us["last_opened"]).total_seconds()) / 3600.0 if t.opened_at and us["last_opened"] else 999.0
+                if us["direction"] == direction_str and time_diff <= 2.5:
+                    us["trades"].append(t)
+                    us["last_opened"] = max(us["last_opened"], t.opened_at)
+                    matched_setup = True
+                    break
+            if not matched_setup and t.opened_at:
+                unique_setups.append({
+                    "direction": direction_str,
+                    "first_opened": t.opened_at,
+                    "last_opened": t.opened_at,
+                    "trades": [t],
+                })
+
+        unique_count = len(unique_setups)
+        unique_wins = sum(1 for us in unique_setups if any(tr.outcome in ("WIN", "PARTIAL_WIN") for tr in us["trades"]))
+        unique_win_rate = (Decimal(unique_wins) / Decimal(unique_count) * Decimal("100")).quantize(Decimal("0.1")) if unique_count else Decimal("0")
+        unique_net_r = sum((us["trades"][0].realized_r or Decimal("0") for us in unique_setups), Decimal("0")).quantize(Decimal("0.01"))
+
+        return DashboardPerformance(
+            days=days,
+            total_closed=total_closed,
+            wins=total_winning,
+            losses=losses,
+            win_rate=win_rate,
+            total_pnl=total_pnl,
+            average_r_multiple=average_r,
+            daily=daily,
+            profit_factor=metrics["profit_factor"],
+            maximum_drawdown_r=metrics["maximum_drawdown_r"],
+            break_even=break_even,
+            partial_wins=partial_wins,
+            open_trades=open_trades,
+            expired_signals=expired_signals,
+            source=source,
+            tp1_hit_rate=tp1_hit_rate,
+            tp2_hit_rate=tp2_hit_rate,
+            tp3_hit_rate=tp3_hit_rate,
+            sl_hit_rate=sl_hit_rate,
+            total_entered=total_entered,
+            unique_setups_count=unique_count,
+            unique_win_rate=unique_win_rate,
+            unique_net_r=unique_net_r,
+        )
+    finally:
+        session.close()
+
+
+@router.get(
+    "/performance/trades",
+    response_model=list[DashboardTrade],
+    dependencies=[Depends(_require_dashboard_token)],
+)
+def list_performance_trades(
+    limit: Annotated[int, Query(ge=1, le=200)] = 100,
+    source: Annotated[str, Query()] = "ALL",
+    strategy: Annotated[str | None, Query()] = None,
+    session_name: Annotated[str | None, Query(alias="session")] = None,
+    direction: Annotated[str | None, Query()] = None,
+    outcome: Annotated[str | None, Query()] = None,
+) -> list[DashboardTrade]:
+    """Return filtered actual/simulated trades with explicit TP and SL tracking."""
+    source = source.upper()
+    if source not in {"ACTUAL", "SIMULATED", "ALL"}:
+        raise HTTPException(status_code=400, detail="invalid performance source")
+    session = _dashboard_session()
+    try:
+        query = (
+            select(PerformanceTrade, Signal)
+            .join(Signal, Signal.id == PerformanceTrade.signal_id)
+            .order_by(PerformanceTrade.closed_at.desc().nullslast())
+            .limit(limit)
+        )
+        if source != "ALL":
+            query = query.where(PerformanceTrade.source == source)
+        if strategy:
+            query = query.where(Signal.strategy_name == strategy)
+        if session_name:
+            query = query.where(Signal.trading_session == session_name)
+        if direction:
+            query = query.where(Signal.direction == direction.upper())
+        if outcome:
+            query = query.where(PerformanceTrade.outcome == outcome.upper())
+
+        trades_with_signals = session.execute(query).all()
+        trade_ids = [t.id for t, _ in trades_with_signals]
+        exits_by_trade: dict[UUID, set[str]] = {}
+        if trade_ids:
+            exits = session.scalars(select(TradeExit).where(TradeExit.performance_trade_id.in_(trade_ids))).all()
+            for e in exits:
+                exits_by_trade.setdefault(e.performance_trade_id, set()).add(e.target)
+
+        result: list[DashboardTrade] = []
+        for trade, signal in trades_with_signals:
+            entry = trade.entry_price or (signal.entry_max if signal.direction == "BUY" else signal.entry_min)
+            risk = abs(entry - signal.stop_loss) if entry and signal.stop_loss else Decimal("0")
+            tp1 = signal.take_profit_1 or (entry + risk if signal.direction == "BUY" else entry - risk) if risk > 0 else None
+            tp2 = signal.take_profit_2 or signal.take_profit or (entry + 2 * risk if signal.direction == "BUY" else entry - 2 * risk) if risk > 0 else None
+            tp3 = signal.take_profit_3 or (entry + 3 * risk if signal.direction == "BUY" else entry - 3 * risk) if risk > 0 else None
+            trade_exits = exits_by_trade.get(trade.id, set())
+
+            result.append(
+                DashboardTrade(
+                    id=trade.id,
+                    signal_id=trade.signal_id,
+                    source=trade.source,
+                    status=trade.status,
+                    outcome=trade.outcome,
+                    strategy=signal.strategy_name,
+                    session=signal.trading_session,
+                    direction=signal.direction,
+                    entry_price=entry,
+                    stop_loss=signal.stop_loss,
+                    take_profit_1=tp1,
+                    take_profit_2=tp2,
+                    take_profit_3=tp3,
+                    tp1_hit="HIT" if "TP1" in trade_exits else "NOT HIT",
+                    tp2_hit="HIT" if "TP2" in trade_exits else "NOT HIT",
+                    tp3_hit="HIT" if "TP3" in trade_exits else "NOT HIT",
+                    sl_hit="HIT" if "SL" in trade_exits else "NOT HIT",
+                    realized_pnl=trade.realized_pnl or (trade.realized_r * Decimal("500") if trade.realized_r is not None else None),
+                    realized_r=trade.realized_r,
+                    opened_at=trade.opened_at,
+                    closed_at=trade.closed_at,
+                )
+            )
+        return result
+    finally:
+        session.close()
+
+
+@router.get(
+    "/performance/breakdown",
+    response_model=list[DashboardBreakdown],
+    dependencies=[Depends(_require_dashboard_token)],
+)
+def performance_breakdown(
+    by: Annotated[str, Query()] = "strategy",
+    source: Annotated[str, Query()] = "ALL",
+) -> list[DashboardBreakdown]:
+    """Return strategy or session aggregates from persisted performance trades."""
+    if by not in {"strategy", "session"}:
+        raise HTTPException(status_code=400, detail="breakdown must be strategy or session")
+    source = source.upper()
+    if source not in {"ACTUAL", "SIMULATED", "ALL"}:
+        raise HTTPException(status_code=400, detail="invalid performance source")
+    session = _dashboard_session()
+    try:
+        query = select(PerformanceTrade, Signal)
+        if source != "ALL":
+            query = query.where(PerformanceTrade.source == source)
+        rows = session.execute(query.join(Signal, Signal.id == PerformanceTrade.signal_id)).all()
+        grouped: dict[str, list[MetricTrade]] = {}
+        for trade, signal in rows:
+            key = signal.strategy_name if by == "strategy" else signal.trading_session
+            if not key:
+                continue
+            grouped.setdefault(key, []).append(
+                MetricTrade(trade.outcome, trade.realized_r or Decimal("0"), trade.realized_pnl)
+            )
+        result = []
+        for key, trades in sorted(grouped.items()):
+            metrics = calculate_metrics(trades)
+            result.append(
+                DashboardBreakdown(
+                    group=key,
+                    total_trades=int(metrics["total_trades"]),
+                    wins=int(metrics["wins"]),
+                    losses=int(metrics["losses"]),
+                    win_rate=metrics["win_rate"],
+                    profit_factor=metrics["profit_factor"],
+                    average_r=metrics["average_r"],
+                )
+            )
+        return result
+    finally:
+        session.close()
+
+
+@router.get(
+    "/learning/loss-analysis",
+    response_model=list[DashboardLossReport],
+    dependencies=[Depends(_require_dashboard_token)],
+)
+def get_loss_analysis() -> list[DashboardLossReport]:
+    """Return forensic investigation of all historical losing trades."""
+    session = _dashboard_session()
+    try:
+        query = (
+            select(PerformanceTrade, Signal, Symbol)
+            .join(Signal, Signal.id == PerformanceTrade.signal_id)
+            .join(Symbol, Signal.symbol_id == Symbol.id)
+            .where(PerformanceTrade.outcome == "LOSS")
+            .order_by(PerformanceTrade.opened_at.desc())
+        )
+        losing_trades = session.execute(query).all()
+        analyzer = ForensicLossAnalyzer()
+        reports: list[DashboardLossReport] = []
+
+        import pandas as pd
+        for trade, signal, symbol in losing_trades:
+            candles_q = session.query(MarketCandle).filter(
+                MarketCandle.symbol_id == signal.symbol_id,
+                MarketCandle.timeframe == "M15",
+                MarketCandle.open_time >= (trade.opened_at - timedelta(hours=8) if trade.opened_at else datetime.now(UTC)),
+                MarketCandle.open_time <= (trade.closed_at or datetime.now(UTC)),
+            ).order_by(MarketCandle.open_time.asc()).all()
+
+            df = pd.DataFrame([{
+                "open": float(c.open),
+                "high": float(c.high),
+                "low": float(c.low),
+                "close": float(c.close),
+                "open_time": c.open_time,
+            } for c in candles_q])
+            if not df.empty:
+                df.set_index("open_time", inplace=True)
+
+            rep = analyzer.analyze_trade(
+                trade_id=str(trade.id),
+                signal_id=str(signal.id),
+                symbol=symbol.canonical_name,
+                direction=signal.direction,
+                strategy_name=signal.strategy_name or "MULTI_STRATEGY",
+                session_name=signal.trading_session or "UNKNOWN",
+                opened_at=trade.opened_at or datetime.now(UTC),
+                closed_at=trade.closed_at or datetime.now(UTC),
+                entry_price=Decimal(str(signal.entry_min)),
+                stop_loss=Decimal(str(signal.stop_loss)),
+                realized_r=trade.realized_r or Decimal("-1.0"),
+                m15_candles=df,
+            )
+            reports.append(
+                DashboardLossReport(
+                    trade_id=rep.trade_id,
+                    signal_id=rep.signal_id,
+                    symbol=rep.symbol,
+                    direction=rep.direction,
+                    strategy_name=rep.strategy_name,
+                    session_name=rep.session_name,
+                    opened_at=rep.opened_at,
+                    closed_at=rep.closed_at,
+                    entry_price=rep.entry_price,
+                    stop_loss=rep.stop_loss,
+                    mfe=rep.mfe,
+                    mae=rep.mae,
+                    realized_r=rep.realized_r,
+                    sl_distance_points=rep.sl_distance_points,
+                    atr_at_entry=rep.atr_at_entry,
+                    sl_to_atr_ratio=rep.sl_to_atr_ratio,
+                    primary_failure_factor=rep.primary_failure_factor,
+                    contributing_factors=list(rep.contributing_factors),
+                    evidence=rep.evidence,
+                )
+            )
+        return reports
+    finally:
+        session.close()
+
+
+@router.get(
+    "/learning/patterns",
+    response_model=list[DashboardPattern],
+    dependencies=[Depends(_require_dashboard_token)],
+)
+def get_loss_patterns() -> list[DashboardPattern]:
+    """Return statistically aggregated loss patterns with support criteria."""
+    loss_reports = get_loss_analysis()
+    from app.learning.types import ForensicLossReport
+    converted = [
+        ForensicLossReport(
+            trade_id=r.trade_id,
+            signal_id=r.signal_id,
+            symbol=r.symbol,
+            direction=r.direction,
+            strategy_name=r.strategy_name,
+            session_name=r.session_name,
+            opened_at=r.opened_at,
+            closed_at=r.closed_at,
+            entry_price=r.entry_price,
+            stop_loss=r.stop_loss,
+            mfe=r.mfe,
+            mae=r.mae,
+            realized_r=r.realized_r,
+            sl_distance_points=r.sl_distance_points,
+            atr_at_entry=r.atr_at_entry,
+            sl_to_atr_ratio=r.sl_to_atr_ratio,
+            primary_failure_factor=r.primary_failure_factor,
+            contributing_factors=tuple(r.contributing_factors),
+            evidence=r.evidence,
+        )
+        for r in loss_reports
+    ]
+    detector = PatternDetector()
+    patterns = detector.detect_patterns(converted)
+    return [
+        DashboardPattern(
+            pattern_id=p.pattern_id,
+            name=p.name,
+            description=p.description,
+            sample_support=p.sample_support,
+            correlation_pct=p.correlation_pct,
+            is_statistically_significant=p.is_statistically_significant,
+            affected_strategies=list(p.affected_strategies),
+            affected_sessions=list(p.affected_sessions),
+            recommendation_summary=p.recommendation_summary,
+        )
+        for p in patterns
+    ]
+
+
+@router.get(
+    "/learning/recommendations",
+    response_model=list[DashboardRecommendation],
+    dependencies=[Depends(_require_dashboard_token)],
+)
+def get_recommendations() -> list[DashboardRecommendation]:
+    """Return bounded strategy recommendations requiring human validation."""
+    patterns = get_loss_patterns()
+    from app.learning.types import DetectedPattern
+    converted = [
+        DetectedPattern(
+            pattern_id=p.pattern_id,
+            name=p.name,
+            description=p.description,
+            sample_support=p.sample_support,
+            correlation_pct=p.correlation_pct,
+            is_statistically_significant=p.is_statistically_significant,
+            affected_strategies=tuple(p.affected_strategies),
+            affected_sessions=tuple(p.affected_sessions),
+            recommendation_summary=p.recommendation_summary,
+        )
+        for p in patterns
+    ]
+    advisor = ParameterAdvisor()
+    recs = advisor.generate_recommendations(
+        converted,
+        in_sample_baseline_wr=Decimal("36.8"),
+        in_sample_baseline_pf=Decimal("0.23"),
+        out_of_sample_baseline_wr=Decimal("35.0"),
+        out_of_sample_baseline_pf=Decimal("0.20"),
+    )
+    return [
+        DashboardRecommendation(
+            recommendation_id=r.recommendation_id,
+            strategy_name=r.strategy_name,
+            parameter_name=r.parameter_name,
+            current_value=str(r.current_value),
+            recommended_value=str(r.recommended_value),
+            reasoning=r.reasoning,
+            in_sample_win_rate=r.in_sample_win_rate,
+            out_of_sample_win_rate=r.out_of_sample_win_rate,
+            in_sample_profit_factor=r.in_sample_profit_factor,
+            out_of_sample_profit_factor=r.out_of_sample_profit_factor,
+            requires_human_approval=r.requires_human_approval,
+            approved=r.approved,
+        )
+        for r in recs
+    ]
+
+
+@router.get(
+    "/learning/backtest-scenarios",
+    response_model=list[DashboardTpSlScenario],
+    dependencies=[Depends(_require_dashboard_token)],
+)
+def get_backtest_scenarios() -> list[DashboardTpSlScenario]:
+    """Return scenario backtest grid comparing TP allocations and Trailing Stop approaches."""
+    session = _dashboard_session()
+    try:
+        import pandas as pd
+        query = (
+            select(PerformanceTrade, Signal, Symbol)
+            .join(Signal, Signal.id == PerformanceTrade.signal_id)
+            .join(Symbol, Signal.symbol_id == Symbol.id)
+            .where(Symbol.canonical_name == "XAUUSD", PerformanceTrade.status == "CLOSED")
+        )
+        trades = session.execute(query).all()
+        trades_data = []
+        for trade, signal, symbol in trades:
+            candles_q = session.query(MarketCandle).filter(
+                MarketCandle.symbol_id == signal.symbol_id,
+                MarketCandle.timeframe == "M15",
+                MarketCandle.open_time >= (trade.opened_at or datetime.now(UTC)),
+                MarketCandle.open_time <= (trade.closed_at or datetime.now(UTC) + timedelta(hours=48)),
+            ).order_by(MarketCandle.open_time.asc()).all()
+
+            df = pd.DataFrame([{
+                "open": float(c.open),
+                "high": float(c.high),
+                "low": float(c.low),
+                "close": float(c.close),
+                "open_time": c.open_time,
+            } for c in candles_q])
+            if not df.empty:
+                df.set_index("open_time", inplace=True)
+
+            trades_data.append({
+                "direction": signal.direction,
+                "entry": float(signal.entry_min),
+                "stop_loss": float(signal.stop_loss),
+                "outcome": trade.outcome,
+                "atr": 10.0,
+                "candles": df,
+            })
+
+        engine = TpSlBacktestEngine()
+        scenarios = engine.run_scenarios(trades_data, {})
+        return [
+            DashboardTpSlScenario(
+                scenario_name=s.scenario_name,
+                allocations=list(s.allocations),
+                sl_management_mode=s.sl_management_mode,
+                total_trades=s.total_trades,
+                wins=s.wins,
+                losses=s.losses,
+                tp1_hit_rate=s.tp1_hit_rate,
+                tp2_hit_rate=s.tp2_hit_rate,
+                tp3_hit_rate=s.tp3_hit_rate,
+                sl_hit_rate=s.sl_hit_rate,
+                win_rate=s.win_rate,
+                net_r=s.net_r,
+                profit_factor=s.profit_factor,
+                average_r=s.average_r,
+            )
+            for s in scenarios
+        ]
+    finally:
+        session.close()
+
+
+@router.get(
+    "/logs",
+    response_model=list[DashboardLogEntry],
+    dependencies=[Depends(_require_dashboard_token)],
+)
+def list_logs(
+    limit: Annotated[int, Query(ge=1, le=200)] = 100,
+) -> list[DashboardLogEntry]:
+    """Return recent in-memory operational logs without account secrets."""
+    settings = get_settings()
+    return [
+        DashboardLogEntry.model_validate(entry)
+        for entry in get_recent_logs(limit, settings.log_file)
+    ]
