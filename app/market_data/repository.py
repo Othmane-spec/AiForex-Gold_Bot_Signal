@@ -62,6 +62,42 @@ class MarketDataRepository:
                         is_complete=candle.is_complete,
                     )
                 )
+        if not models:
+            return 0
+
+        engine = self._session.get_bind()
+        if engine is not None and engine.dialect.name == "postgresql":
+            from sqlalchemy.dialects.postgresql import insert as pg_insert
+            stmt = pg_insert(MarketCandle).values([
+                {
+                    "symbol_id": m.symbol_id,
+                    "timeframe": m.timeframe,
+                    "open_time": m.open_time,
+                    "open": m.open,
+                    "high": m.high,
+                    "low": m.low,
+                    "close": m.close,
+                    "tick_volume": m.tick_volume,
+                    "spread": m.spread,
+                    "is_complete": m.is_complete,
+                }
+                for m in models
+            ])
+            upsert_stmt = stmt.on_conflict_do_update(
+                constraint="uq_market_candles_symbol_id",
+                set_={
+                    "open": stmt.excluded.open,
+                    "high": stmt.excluded.high,
+                    "low": stmt.excluded.low,
+                    "close": stmt.excluded.close,
+                    "tick_volume": stmt.excluded.tick_volume,
+                    "spread": stmt.excluded.spread,
+                    "is_complete": stmt.excluded.is_complete,
+                },
+            )
+            self._session.execute(upsert_stmt)
+            return len(models)
+
         self._session.add_all(models)
         return len(models)
 
