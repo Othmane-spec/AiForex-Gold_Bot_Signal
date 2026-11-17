@@ -1,5 +1,6 @@
 """Runnable python-telegram-bot application adapter."""
 
+import asyncio
 import importlib
 import logging
 from typing import Any, Protocol
@@ -58,7 +59,8 @@ def create_telegram_application(
         if not await _authorize_update(update, configured_authorization):
             return
         await update.message.reply_text(
-            "/start - bot status\n/status - operational status\n/help - commands"
+            "/start - bot status\n/status - operational status\n"
+            "/chatid - show this chat ID (admins only)\n/help - commands"
         )
 
     async def command_status(update: Any, context: Any) -> None:
@@ -76,6 +78,16 @@ def create_telegram_application(
         )
         await update.message.reply_text(message)
 
+    async def command_chat_id(update: Any, context: Any) -> None:
+        del context
+        user_id = await _authorized_user_id(update, configured_authorization)
+        if user_id is None:
+            return
+        chat = update.effective_chat
+        if chat is None:
+            return
+        await update.message.reply_text(f"Chat ID: {chat.id}")
+
     async def callback_query(update: Any, context: Any) -> None:
         del context
         query = update.callback_query
@@ -86,7 +98,7 @@ def create_telegram_application(
         except SignalLifecycleError as exc:
             logger.warning("Telegram lifecycle action rejected: %s", exc)
             await query.answer(
-                "Action rejected: signal state is not valid.", show_alert=True
+                f"Action rejected: {exc}", show_alert=True
             )
             return
         if result.accepted:
@@ -138,6 +150,7 @@ def create_telegram_application(
     application.add_handler(command_handler("start", command_start))
     application.add_handler(command_handler("help", command_help))
     application.add_handler(command_handler("status", command_status))
+    application.add_handler(command_handler("chatid", command_chat_id))
     application.add_handler(
         message_handler(filters.TEXT & ~filters.COMMAND, close_details)
     )
@@ -156,6 +169,10 @@ def run_telegram_polling(
     status_provider: TelegramStatusProvider | None = None,
 ) -> None:
     """Run the Telegram polling service until interrupted by the process supervisor."""
+    try:
+        asyncio.get_event_loop()
+    except RuntimeError:
+        asyncio.set_event_loop(asyncio.new_event_loop())
     application = create_telegram_application(
         token,
         callback_handler,
