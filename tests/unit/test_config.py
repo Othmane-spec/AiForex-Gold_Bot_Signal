@@ -38,6 +38,28 @@ def test_mt5_symbol_mappings_are_explicit() -> None:
     assert settings.get_mt5_symbol_mappings() == {"XAUUSD": "XAUUSDM"}
 
 
+def test_settings_reject_non_xauusd_mappings() -> None:
+    settings = Settings(mt5_symbol_mappings="XAUUSD=XAUUSDm,EURUSD=EURUSD")
+
+    with pytest.raises(ValueError, match="only XAUUSD"):
+        settings.get_mt5_symbol_mappings()
+
+
+def test_news_status_defaults_fail_closed() -> None:
+    assert Settings(_env_file=None).news_status == "UNAVAILABLE"
+    assert Settings(news_status="blackout").news_status == "BLACKOUT"
+
+
+def test_settings_parse_telegram_chat_ids_separately_from_admin_ids() -> None:
+    settings = Settings(
+        telegram_chat_ids="-1001234567890",
+        telegram_allowed_user_ids="1884257545,987654321",
+    )
+
+    assert settings.telegram_chat_ids == (-1001234567890,)
+    assert settings.telegram_allowed_user_ids == (1884257545, 987654321)
+
+
 def test_auto_execution_is_strictly_forbidden() -> None:
     with pytest.raises(ValidationError, match="AUTOMATIC ORDER EXECUTION IS STRICTLY FORBIDDEN"):
         Settings(enable_auto_execution=True)
