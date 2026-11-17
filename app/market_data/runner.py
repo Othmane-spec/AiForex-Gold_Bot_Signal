@@ -31,6 +31,8 @@ from app.market_data.scheduler import MarketDataScheduler
 from app.market_data.symbol_mapper import SymbolMapper
 from app.monitoring.alerts import Alert, AlertService
 from app.monitoring.metrics import TradingMetrics
+from app.performance.simulation import evaluate_expired_signals
+from app.performance.mt5_sync import sync_closed_mt5_trades
 from app.pipeline.signal_worker import (
     SignalGenerationWorker,
     WorkerEvaluationRequest,
@@ -80,6 +82,7 @@ class MarketDataProcess:
         *,
         lookback_candles: int = 200,
         poll_seconds: float = 1.0,
+        news_status: str = "UNAVAILABLE",
         alerts: AlertService | None = None,
         metrics: TradingMetrics | None = None,
         signal_worker: SignalGenerationWorker | None = None,
@@ -90,6 +93,7 @@ class MarketDataProcess:
         self._mapper = SymbolMapper(mappings)
         self._database_url = database_url
         self._lookback_candles = lookback_candles
+        self._news_status = news_status.strip().upper()
         self._alerts = alerts
         self._metrics = metrics
         self._signal_worker = signal_worker
@@ -194,6 +198,16 @@ class MarketDataProcess:
                     )
                     continue
 
+                candle_time_str = m15_df.index[-1].isoformat()
+                candle_idempotency_key = f"{canonical_symbol}-{strategy.name}-{candle_time_str}"
+                if signal_repo.get_by_idempotency_key(candle_idempotency_key) is not None:
+                    logger.debug(
+                        "skipping signal evaluation for %s: candle %s already processed",
+                        canonical_symbol,
+                        candle_time_str,
+                    )
+                    continue
+
                 request = WorkerEvaluationRequest(
                     symbol=canonical_symbol,
                     symbol_id=symbol_record.id,
@@ -205,7 +219,7 @@ class MarketDataProcess:
                     ask=d_ask,
                     max_spread=Decimal("3.0"),
                     min_risk_reward=Decimal("2.0"),
-                    news_status="CLEAR",
+                    news_status=self._news_status,
                     account_equity=Decimal(str(acct.equity)),
                     risk_per_trade=Decimal("0.005"),
                     max_risk_per_trade=Decimal("0.01"),
@@ -215,7 +229,7 @@ class MarketDataProcess:
                     max_daily_drawdown=Decimal("0.02"),
                     symbol_specification=spec,
                     prices_are_stale=False,
-                    idempotency_key=f"{canonical_symbol}-{current.isoformat()}",
+                    idempotency_key=candle_idempotency_key,
                     generated_at=current,
                     expires_at=current + timedelta(minutes=45),
                 )
@@ -287,6 +301,17 @@ class MarketDataProcess:
             raise MarketDataError(
                 f"{timeframe.upper()} collection failed: {'; '.join(failures)}"
             )
+        if timeframe.upper() == "M15":
+            with session_scope(self._database_url) as session:
+                simulated = evaluate_expired_signals(session, now=current)
+                if simulated:
+                    logger.info("persisted %d simulated signal outcomes", simulated)
+                try:
+                    imported = sync_closed_mt5_trades(session, self._gateway, now=current)
+                    if imported:
+                        logger.info("imported %d matched MT5 closed trades", imported)
+                except Exception:
+                    logger.exception("MT5 performance synchronization failed")
         return collected
 
     def run_forever(self, stop_event: Event) -> None:
@@ -339,7 +364,7 @@ def build_process(settings: Settings | None = None) -> MarketDataProcess:
         )
 
     notification_service: SignalNotificationService | None = None
-    chat_ids = current.telegram_allowed_user_ids
+    chat_ids = current.telegram_chat_ids or current.telegram_allowed_user_ids
     if current.telegram_bot_token is not None and chat_ids:
         notification_service = SignalNotificationService(
             HttpTelegramSender(current.telegram_bot_token),
@@ -360,6 +385,7 @@ def build_process(settings: Settings | None = None) -> MarketDataProcess:
         current.require_database_url(),
         lookback_candles=current.market_data_lookback_candles,
         poll_seconds=current.market_data_scheduler_poll_seconds,
+        news_status=current.news_status,
         alerts=AlertService(LoggingAlertSink()),
         metrics=TradingMetrics(),
         signal_worker=signal_worker,
@@ -369,7 +395,7 @@ def build_process(settings: Settings | None = None) -> MarketDataProcess:
 def main() -> None:
     """Run the supervised market-data worker until interrupted."""
     settings = get_settings()
-    configure_logging(settings.log_level)
+    configure_logging(settings.log_level, settings.log_file)
     process = build_process(settings)
     stop_event = Event()
 
