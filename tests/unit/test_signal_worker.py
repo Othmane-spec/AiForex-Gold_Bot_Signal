@@ -190,7 +190,7 @@ def test_worker_dispatches_signal_deterministic_only() -> None:
 
             assert result.status == "SIGNAL_DISPATCHED"
             assert result.signal is not None
-            assert result.signal.status == "VALIDATED"
+            assert result.signal.status == "SENT"
             assert result.notifications_sent == 1
             assert len(sender.messages) == 1
 
@@ -247,7 +247,49 @@ def test_worker_rejects_when_ai_consensus_disagrees() -> None:
             assert result.signal.status == "REJECTED"
             assert result.notifications_sent == 0
             assert len(sender.messages) == 0
-            assert "XAUUSD" in sender.messages[0][1]
+
+
+def test_worker_reports_telegram_delivery_failure() -> None:
+    engine, sym_id, strat_id = _setup_db()
+    strategy_engine = StrategyEngine(
+        StrategyRegistry({TrendPullbackStrategy.name: TrendPullbackStrategy()})
+    )
+
+    class FailingSender:
+        def send_message(self, chat_id: int, text: str, buttons: tuple[str, ...]) -> None:
+            raise RuntimeError("telegram unavailable")
+
+    notification_service = SignalNotificationService(
+        FailingSender(),
+        TelegramAuthorization({42}),
+        retries=0,
+    )
+    worker = SignalGenerationWorker(
+        strategy_engine,
+        RiskEngine(),
+        notification_service=notification_service,
+        telegram_chat_ids=(42,),
+    )
+    req = _request(sym_id, strat_id)
+
+    with patch(
+        "app.pipeline.signal_worker.analyze_multi_timeframe",
+        return_value=_analysis("BULLISH", "BULLISH"),
+    ), patch(
+        "app.pipeline.deterministic.analyze_multi_timeframe",
+        return_value=_analysis("BULLISH", "BULLISH"),
+    ), patch(
+        "app.pipeline.signal_worker.detect_m15_pullback", return_value=True
+    ), patch(
+        "app.pipeline.signal_worker.detect_bullish_confirmation", return_value=True
+    ), patch(
+        "app.pipeline.signal_worker.detect_bearish_confirmation", return_value=False
+    ):
+        with Session(engine) as session:
+            result = worker.process(req, session)
+
+    assert result.status == "TELEGRAM_FAILED"
+    assert result.notifications_sent == 0
 
 
 def test_worker_with_dual_ai_consensus() -> None:
@@ -291,7 +333,7 @@ def test_worker_with_dual_ai_consensus() -> None:
 
             assert result.status == "SIGNAL_DISPATCHED"
             assert result.signal is not None
-            assert result.signal.status == "VALIDATED"
+            assert result.signal.status == "SENT"
             assert result.consensus is not None
             assert result.consensus.decision == "CANDIDATE"
             assert result.notifications_sent == 1
