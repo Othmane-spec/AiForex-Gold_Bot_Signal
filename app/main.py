@@ -13,7 +13,7 @@ from app.monitoring.health import DatabaseReadinessCheck, ReadinessChecker
 def create_app() -> FastAPI:
     """Create the configured FastAPI application."""
     settings = get_settings()
-    configure_logging(settings.log_level)
+    configure_logging(settings.log_level, settings.log_file)
     application = FastAPI(title=settings.app_name)
     application.include_router(dashboard_router)
     readiness_checker = ReadinessChecker(
