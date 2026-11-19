@@ -1,9 +1,11 @@
 """Authenticated, read-only dashboard API."""
 
+import time
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from secrets import compare_digest
-from typing import Annotated
+from threading import Lock
+from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
@@ -26,6 +28,9 @@ from app.database.session import create_session_factory
 from app.learning.loss_analyzer import ForensicLossAnalyzer
 from app.learning.parameter_advisor import ParameterAdvisor
 from app.learning.pattern_detector import PatternDetector
+from app.learning.signal_scorer import SignalQualityScorer
+from app.learning.strategy_optimizer import StrategyOptimizer
+from app.learning.tp_optimizer import TakeProfitOptimizer
 from app.learning.tp_sl_backtester import TpSlBacktestEngine
 from app.logging_config import get_recent_logs
 from app.performance.metrics import MetricTrade, calculate_metrics
@@ -139,6 +144,63 @@ class DashboardBreakdown(BaseModel):
     average_r: Decimal
 
 
+class DashboardTpAnalyticsSummary(BaseModel):
+    """Empirical Take Profit and post-TP1 reversal analytics summary."""
+
+    total_trades: int
+    tp1_hit_rate: Decimal
+    tp2_hit_rate: Decimal
+    tp3_hit_rate: Decimal
+    sl_hit_rate: Decimal
+    reversal_rate_after_tp1: Decimal
+    average_mfe_r: Decimal
+    average_mae_r: Decimal
+    mfe_distribution: dict[str, int]
+    by_strategy: list[dict[str, Any]]
+    by_session: list[dict[str, Any]]
+    reversal_insights: list[str]
+
+
+class DashboardStrategyBenchmark(BaseModel):
+    """Empirical strategy comparison benchmark across regimes and sessions."""
+
+    strategy_name: str
+    total_trades: int
+    wins: int
+    losses: int
+    win_rate: Decimal
+    realized_r: Decimal
+    average_r: Decimal
+    profit_factor: Decimal
+    tp1_hit_rate: Decimal
+    tp2_hit_rate: Decimal
+    best_session: str
+    worst_session: str
+    optimal_regime: str
+    recurrent_weakness: str
+
+
+class DashboardScoreCalibrationBucket(BaseModel):
+    """Score calibration cohort for confidence scoring."""
+
+    score_range: str
+    total_signals: int
+    win_rate: Decimal
+    average_r: Decimal
+    profit_factor: Decimal
+
+
+class DashboardSignalQualityReport(BaseModel):
+    """Signal quality report with score calibration and risk rejections."""
+
+    buckets: list[DashboardScoreCalibrationBucket]
+    correlation_coefficient: Decimal
+    total_evaluated: int
+    rejections_by_reason: dict[str, int]
+    recommendation: str
+
+
+
 class DashboardLogEntry(BaseModel):
     """Safe operational log entry for the dashboard."""
 
@@ -222,7 +284,6 @@ class DashboardTpSlScenario(BaseModel):
     average_r: Decimal
 
 
-
 def _require_dashboard_token(
     authorization: Annotated[str | None, Header()] = None,
 ) -> None:
@@ -239,6 +300,37 @@ def _require_dashboard_token(
             detail="dashboard authentication required",
             headers={"WWW-Authenticate": "Bearer"},
         )
+
+
+class SimpleTTLCache:
+    """Thread-safe in-memory cache with time-to-live for read-only dashboard endpoints."""
+
+    def __init__(self, default_ttl_seconds: float = 20.0) -> None:
+        self._default_ttl = default_ttl_seconds
+        self._cache: dict[str, tuple[float, Any]] = {}
+        self._lock = Lock()
+
+    def get(self, key: str) -> Any | None:
+        with self._lock:
+            if key not in self._cache:
+                return None
+            expiry, value = self._cache[key]
+            if time.time() > expiry:
+                del self._cache[key]
+                return None
+            return value
+
+    def set(self, key: str, value: Any, ttl_seconds: float | None = None) -> None:
+        ttl = ttl_seconds if ttl_seconds is not None else self._default_ttl
+        with self._lock:
+            self._cache[key] = (time.time() + ttl, value)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._cache.clear()
+
+
+_dashboard_cache = SimpleTTLCache(default_ttl_seconds=20.0)
 
 
 def _dashboard_session() -> Session:
@@ -340,6 +432,11 @@ def get_performance(
     outcome: Annotated[str | None, Query()] = None,
 ) -> DashboardPerformance:
     """Return auditable performance aggregates with explicit filters."""
+    cache_key = f"perf:{days}:{source}:{strategy}:{session_name}:{direction}:{outcome}"
+    cached = _dashboard_cache.get(cache_key)
+    if cached is not None:
+        return cached
+
     session = _dashboard_session()
     try:
         source = source.upper()
@@ -474,7 +571,7 @@ def get_performance(
         unique_win_rate = (Decimal(unique_wins) / Decimal(unique_count) * Decimal("100")).quantize(Decimal("0.1")) if unique_count else Decimal("0")
         unique_net_r = sum((us["trades"][0].realized_r or Decimal("0") for us in unique_setups), Decimal("0")).quantize(Decimal("0.01"))
 
-        return DashboardPerformance(
+        res = DashboardPerformance(
             days=days,
             total_closed=total_closed,
             wins=total_winning,
@@ -499,6 +596,8 @@ def get_performance(
             unique_win_rate=unique_win_rate,
             unique_net_r=unique_net_r,
         )
+        _dashboard_cache.set(cache_key, res, ttl_seconds=20.0)
+        return res
     finally:
         session.close()
 
@@ -593,14 +692,22 @@ def list_performance_trades(
 )
 def performance_breakdown(
     by: Annotated[str, Query()] = "strategy",
+    group_by: Annotated[str | None, Query()] = None,
     source: Annotated[str, Query()] = "ALL",
 ) -> list[DashboardBreakdown]:
     """Return strategy or session aggregates from persisted performance trades."""
-    if by not in {"strategy", "session"}:
+    target_by = (group_by or by).lower()
+    if target_by not in {"strategy", "session"}:
         raise HTTPException(status_code=400, detail="breakdown must be strategy or session")
     source = source.upper()
     if source not in {"ACTUAL", "SIMULATED", "ALL"}:
         raise HTTPException(status_code=400, detail="invalid performance source")
+
+    cache_key = f"breakdown:{target_by}:{source}"
+    cached = _dashboard_cache.get(cache_key)
+    if cached is not None:
+        return cached
+
     session = _dashboard_session()
     try:
         query = select(PerformanceTrade, Signal)
@@ -609,7 +716,7 @@ def performance_breakdown(
         rows = session.execute(query.join(Signal, Signal.id == PerformanceTrade.signal_id)).all()
         grouped: dict[str, list[MetricTrade]] = {}
         for trade, signal in rows:
-            key = signal.strategy_name if by == "strategy" else signal.trading_session
+            key = signal.strategy_name if target_by == "strategy" else signal.trading_session
             if not key:
                 continue
             grouped.setdefault(key, []).append(
@@ -629,6 +736,7 @@ def performance_breakdown(
                     average_r=metrics["average_r"],
                 )
             )
+        _dashboard_cache.set(cache_key, result, ttl_seconds=20.0)
         return result
     finally:
         session.close()
@@ -641,6 +749,10 @@ def performance_breakdown(
 )
 def get_loss_analysis() -> list[DashboardLossReport]:
     """Return forensic investigation of all historical losing trades."""
+    cached = _dashboard_cache.get("learning:loss-analysis")
+    if cached is not None:
+        return cached
+
     session = _dashboard_session()
     try:
         query = (
@@ -710,6 +822,7 @@ def get_loss_analysis() -> list[DashboardLossReport]:
                     evidence=rep.evidence,
                 )
             )
+        _dashboard_cache.set("learning:loss-analysis", reports, ttl_seconds=30.0)
         return reports
     finally:
         session.close()
@@ -722,6 +835,10 @@ def get_loss_analysis() -> list[DashboardLossReport]:
 )
 def get_loss_patterns() -> list[DashboardPattern]:
     """Return statistically aggregated loss patterns with support criteria."""
+    cached = _dashboard_cache.get("learning:patterns")
+    if cached is not None:
+        return cached
+
     loss_reports = get_loss_analysis()
     from app.learning.types import ForensicLossReport
     converted = [
@@ -750,7 +867,7 @@ def get_loss_patterns() -> list[DashboardPattern]:
     ]
     detector = PatternDetector()
     patterns = detector.detect_patterns(converted)
-    return [
+    res = [
         DashboardPattern(
             pattern_id=p.pattern_id,
             name=p.name,
@@ -764,6 +881,8 @@ def get_loss_patterns() -> list[DashboardPattern]:
         )
         for p in patterns
     ]
+    _dashboard_cache.set("learning:patterns", res, ttl_seconds=30.0)
+    return res
 
 
 @router.get(
@@ -773,6 +892,10 @@ def get_loss_patterns() -> list[DashboardPattern]:
 )
 def get_recommendations() -> list[DashboardRecommendation]:
     """Return bounded strategy recommendations requiring human validation."""
+    cached = _dashboard_cache.get("learning:recommendations")
+    if cached is not None:
+        return cached
+
     patterns = get_loss_patterns()
     from app.learning.types import DetectedPattern
     converted = [
@@ -797,7 +920,7 @@ def get_recommendations() -> list[DashboardRecommendation]:
         out_of_sample_baseline_wr=Decimal("35.0"),
         out_of_sample_baseline_pf=Decimal("0.20"),
     )
-    return [
+    res = [
         DashboardRecommendation(
             recommendation_id=r.recommendation_id,
             strategy_name=r.strategy_name,
@@ -814,6 +937,8 @@ def get_recommendations() -> list[DashboardRecommendation]:
         )
         for r in recs
     ]
+    _dashboard_cache.set("learning:recommendations", res, ttl_seconds=30.0)
+    return res
 
 
 @router.get(
@@ -823,6 +948,10 @@ def get_recommendations() -> list[DashboardRecommendation]:
 )
 def get_backtest_scenarios() -> list[DashboardTpSlScenario]:
     """Return scenario backtest grid comparing TP allocations and Trailing Stop approaches."""
+    cached = _dashboard_cache.get("learning:backtest-scenarios")
+    if cached is not None:
+        return cached
+
     session = _dashboard_session()
     try:
         import pandas as pd
@@ -863,7 +992,7 @@ def get_backtest_scenarios() -> list[DashboardTpSlScenario]:
 
         engine = TpSlBacktestEngine()
         scenarios = engine.run_scenarios(trades_data, {})
-        return [
+        res = [
             DashboardTpSlScenario(
                 scenario_name=s.scenario_name,
                 allocations=list(s.allocations),
@@ -882,8 +1011,11 @@ def get_backtest_scenarios() -> list[DashboardTpSlScenario]:
             )
             for s in scenarios
         ]
+        _dashboard_cache.set("learning:backtest-scenarios", res, ttl_seconds=60.0)
+        return res
     finally:
         session.close()
+
 
 
 @router.get(
@@ -900,3 +1032,117 @@ def list_logs(
         DashboardLogEntry.model_validate(entry)
         for entry in get_recent_logs(limit, settings.log_file)
     ]
+
+
+@router.get(
+    "/optimization/tp-analytics",
+    response_model=DashboardTpAnalyticsSummary,
+    dependencies=[Depends(_require_dashboard_token)],
+)
+def get_tp_analytics() -> DashboardTpAnalyticsSummary:
+    """Return in-depth empirical Take Profit and post-TP1 reversal analytics."""
+    cached = _dashboard_cache.get("opt:tp-analytics")
+    if cached is not None:
+        return cached
+
+    session = _dashboard_session()
+    try:
+        optimizer = TakeProfitOptimizer()
+        result = optimizer.analyze(session)
+        res = DashboardTpAnalyticsSummary(
+            total_trades=result.total_trades,
+            tp1_hit_rate=result.tp1_hit_rate,
+            tp2_hit_rate=result.tp2_hit_rate,
+            tp3_hit_rate=result.tp3_hit_rate,
+            sl_hit_rate=result.sl_hit_rate,
+            reversal_rate_after_tp1=result.reversal_rate_after_tp1,
+            average_mfe_r=result.average_mfe_r,
+            average_mae_r=result.average_mae_r,
+            mfe_distribution=result.mfe_distribution,
+            by_strategy=result.by_strategy,
+            by_session=result.by_session,
+            reversal_insights=result.reversal_insights,
+        )
+        _dashboard_cache.set("opt:tp-analytics", res, ttl_seconds=30.0)
+        return res
+    finally:
+        session.close()
+
+
+@router.get(
+    "/optimization/strategy-benchmark",
+    response_model=list[DashboardStrategyBenchmark],
+    dependencies=[Depends(_require_dashboard_token)],
+)
+def get_strategy_benchmark() -> list[DashboardStrategyBenchmark]:
+    """Return empirical strategy comparison across regimes and sessions."""
+    cached = _dashboard_cache.get("opt:strategy-benchmark")
+    if cached is not None:
+        return cached
+
+    session = _dashboard_session()
+    try:
+        optimizer = StrategyOptimizer()
+        benchmarks = optimizer.compare(session)
+        res = [
+            DashboardStrategyBenchmark(
+                strategy_name=b.strategy_name,
+                total_trades=b.total_trades,
+                wins=b.wins,
+                losses=b.losses,
+                win_rate=b.win_rate,
+                realized_r=b.realized_r,
+                average_r=b.average_r,
+                profit_factor=b.profit_factor,
+                tp1_hit_rate=b.tp1_hit_rate,
+                tp2_hit_rate=b.tp2_hit_rate,
+                best_session=b.best_session,
+                worst_session=b.worst_session,
+                optimal_regime=b.optimal_regime,
+                recurrent_weakness=b.recurrent_weakness,
+            )
+            for b in benchmarks
+        ]
+        _dashboard_cache.set("opt:strategy-benchmark", res, ttl_seconds=30.0)
+        return res
+    finally:
+        session.close()
+
+
+@router.get(
+    "/optimization/score-calibration",
+    response_model=DashboardSignalQualityReport,
+    dependencies=[Depends(_require_dashboard_token)],
+)
+def get_score_calibration() -> DashboardSignalQualityReport:
+    """Return confidence score calibration curve, correlation, and risk rejection reasons."""
+    cached = _dashboard_cache.get("opt:score-calibration")
+    if cached is not None:
+        return cached
+
+    session = _dashboard_session()
+    try:
+        scorer = SignalQualityScorer()
+        report = scorer.evaluate(session)
+        res = DashboardSignalQualityReport(
+            buckets=[
+                DashboardScoreCalibrationBucket(
+                    score_range=b.score_range,
+                    total_signals=b.total_signals,
+                    win_rate=b.win_rate,
+                    average_r=b.average_r,
+                    profit_factor=b.profit_factor,
+                )
+                for b in report.buckets
+            ],
+            correlation_coefficient=report.correlation_coefficient,
+            total_evaluated=report.total_evaluated,
+            rejections_by_reason=report.rejections_by_reason,
+            recommendation=report.recommendation,
+        )
+        _dashboard_cache.set("opt:score-calibration", res, ttl_seconds=30.0)
+        return res
+    finally:
+        session.close()
+
+
