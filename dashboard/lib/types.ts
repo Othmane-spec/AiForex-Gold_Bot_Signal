@@ -162,3 +162,68 @@ export interface DashboardLogEntry {
   logger: string;
   message: string;
 }
+
+export interface DashboardTpAnalyticsSummary {
+  total_trades: number;
+  tp1_hit_rate: number;
+  tp2_hit_rate: number;
+  tp3_hit_rate: number;
+  sl_hit_rate: number;
+  reversal_rate_after_tp1: number;
+  average_mfe_r: number;
+  average_mae_r: number;
+  mfe_distribution: Record<string, number>;
+  by_strategy: Array<{
+    strategy_name: string;
+    total_trades: number;
+    tp1_hit_rate: number;
+    tp2_hit_rate: number;
+    sl_hit_rate: number;
+    win_rate: number;
+    net_r: number;
+  }>;
+  by_session: Array<{
+    session_name: string;
+    total_trades: number;
+    tp1_hit_rate: number;
+    tp2_hit_rate: number;
+    sl_hit_rate: number;
+    win_rate: number;
+    net_r: number;
+  }>;
+  reversal_insights: string[];
+}
+
+export interface DashboardStrategyBenchmark {
+  strategy_name: string;
+  total_trades: number;
+  wins: number;
+  losses: number;
+  win_rate: number;
+  realized_r: number;
+  average_r: number;
+  profit_factor: number;
+  tp1_hit_rate: number;
+  tp2_hit_rate: number;
+  best_session: string;
+  worst_session: string;
+  optimal_regime: string;
+  recurrent_weakness: string;
+}
+
+export interface DashboardScoreCalibrationBucket {
+  score_range: string;
+  total_signals: number;
+  win_rate: number;
+  average_r: number;
+  profit_factor: number;
+}
+
+export interface DashboardSignalQualityReport {
+  buckets: DashboardScoreCalibrationBucket[];
+  correlation_coefficient: number;
+  total_evaluated: number;
+  rejections_by_reason: Record<string, number>;
+  recommendation: string;
+}
+
