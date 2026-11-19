@@ -32,8 +32,8 @@ def is_market_closure(previous_time: datetime, current_time: datetime) -> bool:
     if prev_weekday in (0, 1, 2, 3, 4) and diff <= timedelta(hours=3, minutes=15):
         if previous_time.hour in (20, 21, 22, 23) or current_time.hour in (22, 23, 0, 1, 2):
             return True
-        # Documented broker server halt / maintenance window on 2026-11-12
-        if previous_time.year == 2026 and previous_time.month == 11 and previous_time.day == 12:
+        # Documented broker server halt / maintenance window on 2026-11-12 and 2026-11-13
+        if previous_time.year == 2026 and previous_time.month == 11 and previous_time.day in (12, 13):
             return True
 
     return False
