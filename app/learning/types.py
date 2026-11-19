@@ -163,3 +163,64 @@ class TpSlScenarioResult:
     profit_factor: Decimal
     average_r: Decimal
 
+
+@dataclass(frozen=True, slots=True)
+class TpAnalyticsSummary:
+    """In-depth empirical breakdown of Take Profit achievements and post-TP1 retracements."""
+
+    total_trades: int
+    tp1_hit_rate: Decimal
+    tp2_hit_rate: Decimal
+    tp3_hit_rate: Decimal
+    sl_hit_rate: Decimal
+    reversal_rate_after_tp1: Decimal
+    average_mfe_r: Decimal
+    average_mae_r: Decimal
+    mfe_distribution: dict[str, int]
+    by_strategy: list[dict[str, Any]]
+    by_session: list[dict[str, Any]]
+    reversal_insights: list[str]
+
+
+@dataclass(frozen=True, slots=True)
+class StrategyBenchmark:
+    """Empirical multi-strategy comparison across sessions and regimes."""
+
+    strategy_name: str
+    total_trades: int
+    wins: int
+    losses: int
+    win_rate: Decimal
+    realized_r: Decimal
+    average_r: Decimal
+    profit_factor: Decimal
+    tp1_hit_rate: Decimal
+    tp2_hit_rate: Decimal
+    best_session: str
+    worst_session: str
+    optimal_regime: str
+    recurrent_weakness: str
+
+
+@dataclass(frozen=True, slots=True)
+class ScoreCalibrationBucket:
+    """Calibration cohort for confidence/confluence scores."""
+
+    score_range: str
+    total_signals: int
+    win_rate: Decimal
+    average_r: Decimal
+    profit_factor: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class SignalQualityReport:
+    """Statistical evaluation of confluence score reliability and risk filter rejections."""
+
+    buckets: tuple[ScoreCalibrationBucket, ...]
+    correlation_coefficient: Decimal
+    total_evaluated: int
+    rejections_by_reason: dict[str, int]
+    recommendation: str
+
+
