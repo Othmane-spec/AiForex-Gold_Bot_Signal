@@ -48,6 +48,12 @@ class OutcomeResult:
     realized_r: Decimal
     exits: tuple[OutcomeExit, ...]
     reason: str | None = None
+    mfe: Decimal = Decimal("0")
+    mae: Decimal = Decimal("0")
+    bars_held: int = 0
+    mfe_r: Decimal = Decimal("0")
+    mae_r: Decimal = Decimal("0")
+    reversal_after_tp1: bool = False
 
 
 class AmbiguousCandleError(ValueError):
@@ -91,8 +97,23 @@ def evaluate_simulated_signal(
 
     current_stop = signal.stop_loss
     is_breakeven = False
+    max_fav = Decimal("0")
+    max_adv = Decimal("0")
+    bars_held = 0
 
     for candle in ordered[ordered.index(entry_candle):]:
+        bars_held += 1
+        if signal.direction == "BUY":
+            fav = max(Decimal("0"), candle.high - entry)
+            adv = max(Decimal("0"), entry - candle.low)
+        else:
+            fav = max(Decimal("0"), entry - candle.low)
+            adv = max(Decimal("0"), candle.high - entry)
+        if fav > max_fav:
+            max_fav = fav
+        if adv > max_adv:
+            max_adv = adv
+
         hit_stop = (
             candle.low <= current_stop if signal.direction == "BUY"
             else candle.high >= current_stop
@@ -103,13 +124,23 @@ def evaluate_simulated_signal(
             if (candle.high >= item[1] if signal.direction == "BUY" else candle.low <= item[1])
         ]
         if hit_stop and hit_targets:
-            return OutcomeResult("AMBIGUOUS", "AMBIGUOUS", entry, entry_candle.timestamp, candle.timestamp, Decimal("0"), tuple(exits), "SL and TP touched in the same candle")
+            mfe_r = (max_fav / risk).quantize(Decimal("0.01")) if risk > 0 else Decimal("0")
+            mae_r = (max_adv / risk).quantize(Decimal("0.01")) if risk > 0 else Decimal("0")
+            return OutcomeResult(
+                "AMBIGUOUS", "AMBIGUOUS", entry, entry_candle.timestamp, candle.timestamp,
+                Decimal("0"), tuple(exits), "SL and TP touched in the same candle",
+                mfe=max_fav, mae=max_adv, bars_held=bars_held, mfe_r=mfe_r, mae_r=mae_r,
+                reversal_after_tp1=is_breakeven,
+            )
         if hit_stop:
             exit_target = "BE" if is_breakeven else "SL"
             exit_price = entry if is_breakeven else signal.stop_loss
             realized_exit_r = Decimal("0") if is_breakeven else (Decimal("-1") * remaining)
             exits.append(OutcomeExit(exit_target, exit_price, remaining, realized_exit_r, candle.timestamp))
-            return _final_result(signal, entry_candle.timestamp, candle.timestamp, entry, exits)
+            return _final_result(
+                signal, entry_candle.timestamp, candle.timestamp, entry, exits,
+                max_fav, max_adv, bars_held, risk, is_breakeven,
+            )
         for target, price, allocation in hit_targets:
             assert price is not None
             applied = min(allocation, remaining)
@@ -120,8 +151,18 @@ def evaluate_simulated_signal(
                 current_stop = entry
                 is_breakeven = True
             if remaining <= 0:
-                return _final_result(signal, entry_candle.timestamp, candle.timestamp, entry, exits)
-    return OutcomeResult("OPEN", "OPEN", entry, entry_candle.timestamp, None, sum((e.realized_r for e in exits), Decimal("0")), tuple(exits), "trade remains open")
+                return _final_result(
+                    signal, entry_candle.timestamp, candle.timestamp, entry, exits,
+                    max_fav, max_adv, bars_held, risk, False,
+                )
+    mfe_r = (max_fav / risk).quantize(Decimal("0.01")) if risk > 0 else Decimal("0")
+    mae_r = (max_adv / risk).quantize(Decimal("0.01")) if risk > 0 else Decimal("0")
+    return OutcomeResult(
+        "OPEN", "OPEN", entry, entry_candle.timestamp, None,
+        sum((e.realized_r for e in exits), Decimal("0")), tuple(exits), "trade remains open",
+        mfe=max_fav, mae=max_adv, bars_held=bars_held, mfe_r=mfe_r, mae_r=mae_r,
+        reversal_after_tp1=False,
+    )
 
 
 def _final_result(
@@ -130,9 +171,20 @@ def _final_result(
     closed_at: datetime,
     entry: Decimal,
     exits: list[OutcomeExit],
+    max_fav: Decimal = Decimal("0"),
+    max_adv: Decimal = Decimal("0"),
+    bars_held: int = 0,
+    risk: Decimal = Decimal("1"),
+    reversal_after_tp1: bool = False,
 ) -> OutcomeResult:
     realized = sum((e.realized_r for e in exits), Decimal("0"))
     has_tp = any(e.target.startswith("TP") for e in exits)
     full_tp = any(e.target == "TP3" for e in exits)
     outcome = "WIN" if realized > 0 and full_tp else "PARTIAL_WIN" if has_tp and realized > 0 else "BREAK_EVEN" if realized == 0 else "LOSS"
-    return OutcomeResult("CLOSED", outcome, entry, opened_at, closed_at, realized, tuple(exits))
+    mfe_r = (max_fav / risk).quantize(Decimal("0.01")) if risk > 0 else Decimal("0")
+    mae_r = (max_adv / risk).quantize(Decimal("0.01")) if risk > 0 else Decimal("0")
+    return OutcomeResult(
+        "CLOSED", outcome, entry, opened_at, closed_at, realized, tuple(exits),
+        mfe=max_fav, mae=max_adv, bars_held=bars_held, mfe_r=mfe_r, mae_r=mae_r,
+        reversal_after_tp1=reversal_after_tp1,
+    )
