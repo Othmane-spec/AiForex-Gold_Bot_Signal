@@ -1,4 +1,10 @@
 import { DashboardClientPage } from "./dashboard-client";
+import {
+  DashboardPerformance,
+  DashboardTpAnalyticsSummary,
+  DashboardStrategyBenchmark,
+  DashboardSignalQualityReport,
+} from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
@@ -14,11 +20,15 @@ async function fetchWithRetry(
 ): Promise<Response | null> {
   for (let i = 0; i <= retries; i++) {
     try {
-      const res = await fetch(url, { headers, cache: "no-store" });
+      const res = await fetch(url, {
+        headers,
+        cache: "no-store",
+        signal: AbortSignal.timeout(8000),
+      });
       if (res.ok) return res;
       if (res.status === 404 || res.status === 401) return res;
     } catch {
-      // retry on transient network hiccup
+      // retry on transient network hiccup or timeout
     }
     if (i < retries) {
       await new Promise((resolve) => setTimeout(resolve, 300 * (i + 1)));
@@ -34,7 +44,7 @@ async function fetchJSON<T>(path: string, fallback: T): Promise<T> {
   return (await response.json()) as T;
 }
 
-const PERF_FALLBACK = {
+const PERF_FALLBACK: DashboardPerformance = {
   days: 30,
   total_closed: 0,
   wins: 0,
@@ -61,6 +71,29 @@ const PERF_FALLBACK = {
   unique_net_r: 0,
 };
 
+const TP_ANALYTICS_FALLBACK: DashboardTpAnalyticsSummary = {
+  total_trades: 0,
+  tp1_hit_rate: 0,
+  tp2_hit_rate: 0,
+  tp3_hit_rate: 0,
+  sl_hit_rate: 0,
+  reversal_rate_after_tp1: 0,
+  average_mfe_r: 0,
+  average_mae_r: 0,
+  mfe_distribution: { "<1.0R": 0, "1.0-1.5R": 0, "1.5-2.0R": 0, ">=2.0R": 0 },
+  by_strategy: [],
+  by_session: [],
+  reversal_insights: [],
+};
+
+const SIGNAL_QUALITY_FALLBACK: DashboardSignalQualityReport = {
+  buckets: [],
+  correlation_coefficient: 0,
+  total_evaluated: 0,
+  rejections_by_reason: {},
+  recommendation: "",
+};
+
 export default async function DashboardPage() {
   const [
     performance,
@@ -72,6 +105,9 @@ export default async function DashboardPage() {
     signals,
     byStrategy,
     bySession,
+    tpAnalytics,
+    strategyBenchmarks,
+    signalQuality,
   ] = await Promise.all([
     fetchJSON("/api/dashboard/performance?days=30&source=ALL", PERF_FALLBACK),
     fetchJSON("/api/dashboard/performance/trades?limit=100&source=ALL", []),
@@ -85,8 +121,11 @@ export default async function DashboardPage() {
       limit: 50,
       offset: 0,
     }),
-    fetchJSON("/api/dashboard/performance/breakdown?group_by=strategy", []),
-    fetchJSON("/api/dashboard/performance/breakdown?group_by=session", []),
+    fetchJSON("/api/dashboard/performance/breakdown?by=strategy", []),
+    fetchJSON("/api/dashboard/performance/breakdown?by=session", []),
+    fetchJSON("/api/dashboard/optimization/tp-analytics", TP_ANALYTICS_FALLBACK),
+    fetchJSON("/api/dashboard/optimization/strategy-benchmark", []),
+    fetchJSON("/api/dashboard/optimization/score-calibration", SIGNAL_QUALITY_FALLBACK),
   ]);
 
   return (
@@ -100,6 +139,10 @@ export default async function DashboardPage() {
       signals={signals}
       byStrategy={byStrategy}
       bySession={bySession}
+      tpAnalytics={tpAnalytics}
+      strategyBenchmarks={strategyBenchmarks}
+      signalQuality={signalQuality}
     />
   );
 }
+
