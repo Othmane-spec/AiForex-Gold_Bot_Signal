@@ -1,7 +1,7 @@
 """Persistence bridge for conservative simulated signal outcomes."""
 
 from datetime import UTC, datetime
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.database.models.entities import (
@@ -74,6 +74,16 @@ def evaluate_expired_signals(session: Session, *, now: datetime | None = None) -
 
         # Monetary PnL approximation based on risk budget (e.g. 500 USD per trade for 0.5% risk)
         monetary_pnl = outcome.realized_r * 500 if outcome.realized_r is not None else None
+        trade_meta = {
+            "reason": outcome.reason,
+            "levels": metadata,
+            "mfe": str(outcome.mfe),
+            "mae": str(outcome.mae),
+            "mfe_r": str(outcome.mfe_r),
+            "mae_r": str(outcome.mae_r),
+            "bars_held": outcome.bars_held,
+            "reversal_after_tp1": outcome.reversal_after_tp1,
+        }
 
         if existing is not None:
             existing.status = outcome.status
@@ -83,13 +93,11 @@ def evaluate_expired_signals(session: Session, *, now: datetime | None = None) -
             existing.realized_pnl = monetary_pnl
             existing.opened_at = outcome.opened_at
             existing.closed_at = outcome.closed_at
-            existing.performance_metadata = {"reason": outcome.reason, "levels": metadata}
-            # Remove old exits and re-add
-            old_exits = session.scalars(
-                select(TradeExit).where(TradeExit.performance_trade_id == existing.id)
-            ).all()
-            for old in old_exits:
-                session.delete(old)
+            existing.performance_metadata = trade_meta
+            # Bulk-delete old exits first (reliable with PostgreSQL unique constraints)
+            session.execute(
+                delete(TradeExit).where(TradeExit.performance_trade_id == existing.id)
+            )
             session.flush()
             session.add_all(
                 [
@@ -117,7 +125,7 @@ def evaluate_expired_signals(session: Session, *, now: datetime | None = None) -
                 realized_r=outcome.realized_r,
                 opened_at=outcome.opened_at,
                 closed_at=outcome.closed_at,
-                performance_metadata={"reason": outcome.reason, "levels": metadata},
+                performance_metadata=trade_meta,
             )
             session.add(record)
             session.flush()
