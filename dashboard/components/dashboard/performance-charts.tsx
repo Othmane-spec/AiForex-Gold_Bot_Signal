@@ -4,7 +4,6 @@ import React from "react";
 import {
   DashboardBreakdown,
   DashboardPerformance,
-  DashboardPerformancePoint,
 } from "@/lib/types";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -18,9 +17,6 @@ import {
   Tooltip,
   ResponsiveContainer,
   Cell,
-  PieChart,
-  Pie,
-  Legend,
 } from "recharts";
 
 interface PerformanceChartsProps {
@@ -34,13 +30,17 @@ export function PerformanceCharts({
   byStrategy = [],
   bySession = [],
 }: PerformanceChartsProps) {
+  const rawId = React.useId();
+  const gradientId = `equityGradient_${rawId.replace(/[^a-zA-Z0-9]/g, "")}`;
+
   // Compute cumulative equity curve data from daily points
   let cumulative = 0;
-  const equityData = performance.daily.map((point) => {
-    cumulative += Number(point.pnl);
+  const equityData = (performance.daily || []).map((point) => {
+    const pnl = Number(point.pnl) || 0;
+    cumulative += pnl;
     return {
       date: point.date,
-      dailyPnl: Number(point.pnl),
+      dailyPnl: pnl,
       equity: cumulative,
       wins: point.wins,
       losses: point.losses,
@@ -109,7 +109,7 @@ export function PerformanceCharts({
                 <ResponsiveContainer width="100%" height="100%">
                   <AreaChart data={equityData}>
                     <defs>
-                      <linearGradient id="equityGradient" x1="0" y1="0" x2="0" y2="1">
+                      <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
                         <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.4} />
                         <stop offset="95%" stopColor="#3b82f6" stopOpacity={0.0} />
                       </linearGradient>
@@ -143,7 +143,7 @@ export function PerformanceCharts({
                       stroke="#3b82f6"
                       strokeWidth={2}
                       fillOpacity={1}
-                      fill="url(#equityGradient)"
+                      fill={`url(#${gradientId})`}
                     />
                   </AreaChart>
                 </ResponsiveContainer>
