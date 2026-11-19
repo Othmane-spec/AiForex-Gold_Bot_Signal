@@ -211,6 +211,11 @@ class DeterministicSignalPipeline:
         assert result.strategy.entry_max is not None
         assert result.strategy.stop_loss is not None
         assert result.strategy.take_profit is not None
+        conf_dec = (
+            Decimal(str(result.strategy.confidence_score)) / Decimal("100")
+            if result.strategy.confidence_score > 0
+            else None
+        )
         signal = SignalRepository(session).create(
             symbol_id=values.symbol_id,
             strategy_id=values.strategy_id,
@@ -223,7 +228,7 @@ class DeterministicSignalPipeline:
             stop_loss=result.strategy.stop_loss,
             take_profit=result.strategy.take_profit,
             risk_reward=result.risk.risk_reward or Decimal("0"),
-            confidence=None,
+            confidence=conf_dec,
             take_profit_1=result.strategy.take_profit_1,
             take_profit_2=result.strategy.take_profit_2,
             take_profit_3=result.strategy.take_profit_3,
@@ -236,6 +241,9 @@ class DeterministicSignalPipeline:
                 "rr_1": str(result.strategy.rr_1) if result.strategy.rr_1 is not None else None,
                 "rr_2": str(result.strategy.rr_2) if result.strategy.rr_2 is not None else None,
                 "rr_3": str(result.strategy.rr_3) if result.strategy.rr_3 is not None else None,
+                "confidence_score": result.strategy.confidence_score,
+                "market_regime": result.strategy.market_regime,
+                "confluence_reasons": list(result.strategy.detailed_reasons),
             },
             generated_at=values.generated_at,
             expires_at=values.expires_at,
