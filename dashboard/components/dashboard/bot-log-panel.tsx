@@ -28,7 +28,7 @@ interface BotLogPanelProps {
   onRefresh?: (() => void) | undefined;
 }
 
-export function BotLogPanel({ logs: initialLogs }: BotLogPanelProps) {
+export function BotLogPanel({ logs: initialLogs, onRefresh, isLoading }: BotLogPanelProps) {
   const [logs, setLogs] = useState<DashboardLogEntry[]>(initialLogs ?? []);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -47,6 +47,11 @@ export function BotLogPanel({ logs: initialLogs }: BotLogPanelProps) {
       setLoading(false);
     }
   }, []);
+
+  const handleRefresh = useCallback(() => {
+    if (onRefresh) onRefresh();
+    fetchLogs();
+  }, [onRefresh, fetchLogs]);
 
   useEffect(() => {
     fetchLogs();
@@ -70,8 +75,8 @@ export function BotLogPanel({ logs: initialLogs }: BotLogPanelProps) {
           <Button
             variant="outline"
             size="sm"
-            onClick={fetchLogs}
-            disabled={loading}
+            onClick={handleRefresh}
+            disabled={loading || Boolean(isLoading)}
             className="h-7 px-2 text-[10px]"
           >
             <RefreshCw
