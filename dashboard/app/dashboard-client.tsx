@@ -10,7 +10,9 @@ import {
   DashboardTpSlScenario,
   DashboardSignalPage,
   DashboardBreakdown,
-  DashboardSignal,
+  DashboardTpAnalyticsSummary,
+  DashboardStrategyBenchmark,
+  DashboardSignalQualityReport,
 } from "@/lib/types";
 import { DashboardHeader } from "@/components/dashboard/header";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -19,6 +21,9 @@ import { PerformanceCharts } from "@/components/dashboard/performance-charts";
 import { TradingHistoryTable } from "@/components/dashboard/trading-history-table";
 import { LossAnalyticsTable } from "@/components/dashboard/loss-analytics-table";
 import { LearningEngineDashboard } from "@/components/dashboard/learning-engine-dashboard";
+import { TpAnalyticsPanel } from "@/components/dashboard/tp-analytics-panel";
+import { StrategyBenchmarkPanel } from "@/components/dashboard/strategy-benchmark-panel";
+import { SignalQualityPanel } from "@/components/dashboard/signal-quality-panel";
 import { BotLogPanel } from "@/components/dashboard/bot-log-panel";
 import { LiveSignalsGrid } from "@/components/dashboard/live-signals-grid";
 
@@ -28,6 +33,9 @@ import {
   Microscope,
   BrainCircuit,
   Radio,
+  Target,
+  Compass,
+  Sliders,
 } from "lucide-react";
 
 interface DashboardClientPageProps {
@@ -40,6 +48,9 @@ interface DashboardClientPageProps {
   signals: DashboardSignalPage;
   byStrategy: DashboardBreakdown[];
   bySession: DashboardBreakdown[];
+  tpAnalytics: DashboardTpAnalyticsSummary;
+  strategyBenchmarks: DashboardStrategyBenchmark[];
+  signalQuality: DashboardSignalQualityReport;
 }
 
 export function DashboardClientPage({
@@ -52,6 +63,9 @@ export function DashboardClientPage({
   signals,
   byStrategy,
   bySession,
+  tpAnalytics,
+  strategyBenchmarks,
+  signalQuality,
 }: DashboardClientPageProps) {
   return (
     <div className="min-h-screen flex flex-col">
@@ -68,6 +82,10 @@ export function DashboardClientPage({
               <History className="h-3.5 w-3.5" />
               Historique des Trades
             </TabsTrigger>
+            <TabsTrigger value="tp-analytics" className="gap-1.5">
+              <Target className="h-3.5 w-3.5 text-blue-500" />
+              Take Profit Optimizer
+            </TabsTrigger>
             <TabsTrigger value="forensic" className="gap-1.5">
               <Microscope className="h-3.5 w-3.5" />
               Forensic Loss Analytics
@@ -75,6 +93,14 @@ export function DashboardClientPage({
             <TabsTrigger value="learning" className="gap-1.5">
               <BrainCircuit className="h-3.5 w-3.5" />
               Learning Engine
+            </TabsTrigger>
+            <TabsTrigger value="strategies" className="gap-1.5">
+              <Compass className="h-3.5 w-3.5 text-purple-500" />
+              Benchmark Stratégies
+            </TabsTrigger>
+            <TabsTrigger value="calibration" className="gap-1.5">
+              <Sliders className="h-3.5 w-3.5 text-emerald-500" />
+              Qualité des Signaux
             </TabsTrigger>
             <TabsTrigger value="signals" className="gap-1.5">
               <Radio className="h-3.5 w-3.5" />
@@ -97,12 +123,17 @@ export function DashboardClientPage({
             <TradingHistoryTable trades={trades} />
           </TabsContent>
 
-          {/* ───── Tab 3: Forensic Loss Analytics ───── */}
+          {/* ───── Tab 3: Take Profit Optimizer ───── */}
+          <TabsContent value="tp-analytics">
+            <TpAnalyticsPanel analytics={tpAnalytics} />
+          </TabsContent>
+
+          {/* ───── Tab 4: Forensic Loss Analytics ───── */}
           <TabsContent value="forensic">
             <LossAnalyticsTable reports={lossReports} />
           </TabsContent>
 
-          {/* ───── Tab 4: Learning Engine & Shadow Mode ───── */}
+          {/* ───── Tab 5: Learning Engine & Shadow Mode ───── */}
           <TabsContent value="learning">
             <LearningEngineDashboard
               patterns={patterns}
@@ -111,10 +142,20 @@ export function DashboardClientPage({
             />
           </TabsContent>
 
-          {/* ───── Tab 5: Live Signals & Bot Logs ───── */}
+          {/* ───── Tab 6: Strategy Benchmark & Regime Matrix ───── */}
+          <TabsContent value="strategies">
+            <StrategyBenchmarkPanel benchmarks={strategyBenchmarks} />
+          </TabsContent>
+
+          {/* ───── Tab 7: Signal Quality & Confidence Calibration ───── */}
+          <TabsContent value="calibration">
+            <SignalQualityPanel report={signalQuality} />
+          </TabsContent>
+
+          {/* ───── Tab 8: Live Signals & Bot Logs ───── */}
           <TabsContent value="signals" className="space-y-5">
             <LiveSignalsGrid signals={signals.items} total={signals.total} />
-            <BotLogPanel logs={[]} onRefresh={undefined} />
+            <BotLogPanel />
           </TabsContent>
         </Tabs>
       </main>
