@@ -12,8 +12,6 @@ import {
   ShieldAlert,
   Percent,
   Layers,
-  Award,
-  Crosshair,
 } from "lucide-react";
 
 interface PerformanceMetricsCardsProps {
