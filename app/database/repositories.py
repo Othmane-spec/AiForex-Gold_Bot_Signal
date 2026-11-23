@@ -10,9 +10,14 @@ from sqlalchemy.orm import Session
 from app.database.models.entities import (
     AiModelRun,
     BacktestRun,
+    EconomicEvent,
+    GoldFundamentalSentiment,
     LearningDataset,
     MarketIndicator,
     MarketSession,
+    NewsImpactAnalysis,
+    NewsSignalCorrelation,
+    NewsTradingRestriction,
     RiskAssessment,
     Signal,
     SignalAnalysis,
@@ -355,3 +360,260 @@ class SystemEventRepository:
             return 0
         self._session.execute(delete(SystemEvent).where(SystemEvent.id.in_(event_ids)))
         return len(event_ids)
+
+
+class EconomicEventRepository:
+    """Persist and query economic events, impact analyses, sentiments, and news restrictions."""
+
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def get_by_key(self, event_key: str) -> EconomicEvent | None:
+        return self._session.scalar(
+            select(EconomicEvent).where(EconomicEvent.event_key == event_key)
+        )
+
+    def upsert_event(
+        self,
+        *,
+        event_key: str,
+        title: str,
+        scheduled_at: datetime,
+        impact_level: str,
+        country: str = "USD",
+        currency: str = "USD",
+        previous_value: Any = None,
+        previous_raw: str | None = None,
+        forecast_value: Any = None,
+        forecast_raw: str | None = None,
+        actual_value: Any = None,
+        actual_raw: str | None = None,
+        status: str = "SCHEDULED",
+        source: str = "FOREX_FACTORY",
+        raw_payload: dict[str, Any] | None = None,
+    ) -> EconomicEvent:
+        event = self.get_by_key(event_key)
+        now = datetime.now(scheduled_at.tzinfo) if scheduled_at.tzinfo else datetime.utcnow()
+        if event is None:
+            event = EconomicEvent(
+                event_key=event_key,
+                title=title,
+                country=country,
+                currency=currency,
+                scheduled_at=scheduled_at,
+                impact_level=impact_level.upper(),
+                previous_value=previous_value,
+                previous_raw=previous_raw,
+                forecast_value=forecast_value,
+                forecast_raw=forecast_raw,
+                actual_value=actual_value,
+                actual_raw=actual_raw,
+                status=status.upper(),
+                source=source,
+                raw_payload=raw_payload,
+                created_at=now,
+                updated_at=now,
+            )
+            self._session.add(event)
+        else:
+            event.title = title
+            event.impact_level = impact_level.upper()
+            if previous_value is not None:
+                event.previous_value = previous_value
+            if previous_raw is not None:
+                event.previous_raw = previous_raw
+            if forecast_value is not None:
+                event.forecast_value = forecast_value
+            if forecast_raw is not None:
+                event.forecast_raw = forecast_raw
+            if actual_value is not None:
+                event.actual_value = actual_value
+            if actual_raw is not None:
+                event.actual_raw = actual_raw
+            event.status = status.upper()
+            event.raw_payload = raw_payload or event.raw_payload
+            event.updated_at = now
+
+        self._session.flush()
+        return event
+
+    def list_upcoming(
+        self,
+        now: datetime,
+        window: Any = None,
+        impact_levels: tuple[str, ...] | None = None,
+        currency: str = "USD",
+    ) -> list[EconomicEvent]:
+        from datetime import timedelta
+        cutoff = now + (window if window is not None else timedelta(hours=48))
+        query = (
+            select(EconomicEvent)
+            .where(
+                EconomicEvent.currency == currency,
+                EconomicEvent.scheduled_at >= now,
+                EconomicEvent.scheduled_at <= cutoff,
+            )
+            .order_by(EconomicEvent.scheduled_at.asc())
+        )
+        if impact_levels:
+            query = query.where(EconomicEvent.impact_level.in_(impact_levels))
+        return list(self._session.scalars(query))
+
+    def list_in_range(
+        self,
+        start_time: datetime,
+        end_time: datetime,
+        currency: str = "USD",
+    ) -> list[EconomicEvent]:
+        query = (
+            select(EconomicEvent)
+            .where(
+                EconomicEvent.currency == currency,
+                EconomicEvent.scheduled_at >= start_time,
+                EconomicEvent.scheduled_at <= end_time,
+            )
+            .order_by(EconomicEvent.scheduled_at.asc())
+        )
+        return list(self._session.scalars(query))
+
+    def record_impact_analysis(
+        self,
+        *,
+        event_id: UUID,
+        analyzed_at: datetime,
+        surprise_magnitude: Any,
+        fed_policy_impact: str,
+        gold_bias: str,
+        fundamental_score: int,
+        confidence_score: int,
+        narrative: str,
+        analysis_metadata: dict[str, Any] | None = None,
+    ) -> NewsImpactAnalysis:
+        analysis = NewsImpactAnalysis(
+            event_id=event_id,
+            analyzed_at=analyzed_at,
+            surprise_magnitude=surprise_magnitude,
+            fed_policy_impact=fed_policy_impact,
+            gold_bias=gold_bias,
+            fundamental_score=fundamental_score,
+            confidence_score=confidence_score,
+            narrative=narrative,
+            analysis_metadata=analysis_metadata or {},
+        )
+        self._session.add(analysis)
+        self._session.flush()
+        return analysis
+
+    def get_latest_sentiment(self) -> GoldFundamentalSentiment | None:
+        return self._session.scalar(
+            select(GoldFundamentalSentiment)
+            .order_by(GoldFundamentalSentiment.calculated_at.desc())
+            .limit(1)
+        )
+
+    def record_sentiment(
+        self,
+        *,
+        calculated_at: datetime,
+        current_bias: str,
+        net_score: int,
+        real_yield_factor: Any = None,
+        dxy_momentum_factor: Any = None,
+        regime: str = "NEUTRAL",
+        sentiment_metadata: dict[str, Any] | None = None,
+    ) -> GoldFundamentalSentiment:
+        sentiment = GoldFundamentalSentiment(
+            calculated_at=calculated_at,
+            current_bias=current_bias,
+            net_score=net_score,
+            real_yield_factor=real_yield_factor,
+            dxy_momentum_factor=dxy_momentum_factor,
+            regime=regime,
+            sentiment_metadata=sentiment_metadata or {},
+        )
+        self._session.add(sentiment)
+        self._session.flush()
+        return sentiment
+
+    def record_restriction(
+        self,
+        *,
+        event_id: UUID | None,
+        blackout_start: datetime,
+        blackout_end: datetime,
+        restriction_status: str,
+        reason: str,
+        extended_for_stability: bool = False,
+        exit_spread: Any = None,
+        exit_atr_ratio: Any = None,
+        actual_resumed_at: datetime | None = None,
+    ) -> NewsTradingRestriction:
+        now = datetime.now(blackout_start.tzinfo) if blackout_start.tzinfo else datetime.utcnow()
+        restriction = NewsTradingRestriction(
+            event_id=event_id,
+            blackout_start=blackout_start,
+            blackout_end=blackout_end,
+            actual_resumed_at=actual_resumed_at,
+            restriction_status=restriction_status,
+            extended_for_stability=extended_for_stability,
+            exit_spread=exit_spread,
+            exit_atr_ratio=exit_atr_ratio,
+            reason=reason,
+            created_at=now,
+        )
+        self._session.add(restriction)
+        self._session.flush()
+        return restriction
+
+    def get_active_restrictions(self, now: datetime) -> list[NewsTradingRestriction]:
+        return list(
+            self._session.scalars(
+                select(NewsTradingRestriction)
+                .where(
+                    NewsTradingRestriction.blackout_start <= now,
+                    NewsTradingRestriction.blackout_end >= now,
+                    NewsTradingRestriction.restriction_status.in_(["ACTIVE", "STABILIZATION_HOLD"]),
+                )
+                .order_by(NewsTradingRestriction.blackout_start.desc())
+            )
+        )
+
+    def record_signal_correlation(
+        self,
+        *,
+        signal_id: UUID,
+        technical_score: int,
+        fundamental_score: int,
+        news_risk_score: int,
+        alignment_status: str,
+        decision_override: str,
+        impact_analysis_id: UUID | None = None,
+        sentiment_id: UUID | None = None,
+        notes: str | None = None,
+    ) -> NewsSignalCorrelation:
+        now = datetime.utcnow()
+        corr = NewsSignalCorrelation(
+            signal_id=signal_id,
+            impact_analysis_id=impact_analysis_id,
+            sentiment_id=sentiment_id,
+            technical_score=technical_score,
+            fundamental_score=fundamental_score,
+            news_risk_score=news_risk_score,
+            alignment_status=alignment_status,
+            decision_override=decision_override,
+            notes=notes,
+            created_at=now,
+        )
+        self._session.add(corr)
+        self._session.flush()
+        return corr
+
+    def list_signal_correlations(self, limit: int = 100) -> list[NewsSignalCorrelation]:
+        return list(
+            self._session.scalars(
+                select(NewsSignalCorrelation)
+                .order_by(NewsSignalCorrelation.created_at.desc())
+                .limit(limit)
+            )
+        )
+
