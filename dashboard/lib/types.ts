@@ -227,3 +227,72 @@ export interface DashboardSignalQualityReport {
   recommendation: string;
 }
 
+export interface DashboardEconomicEvent {
+  id: string;
+  event_key: string;
+  title: string;
+  country: string;
+  currency: string;
+  scheduled_at: string;
+  impact_level: "HIGH" | "MEDIUM" | "LOW" | "NON_ECONOMIC";
+  previous_raw: string | null;
+  forecast_raw: string | null;
+  actual_raw: string | null;
+  status: string;
+  gold_bias?: string | null;
+  fundamental_score?: number | null;
+  narrative?: string | null;
+}
+
+export interface DashboardFundamentalSentiment {
+  calculated_at: string;
+  current_bias: string;
+  net_score: number;
+  regime: string;
+  active_analyses_count: number;
+  real_yield_factor?: number | null;
+  dxy_momentum_factor?: number | null;
+}
+
+export interface DashboardNewsRestriction {
+  id: string;
+  event_title: string | null;
+  blackout_start: string;
+  blackout_end: string;
+  actual_resumed_at: string | null;
+  restriction_status: string;
+  extended_for_stability: boolean;
+  exit_spread: number | null;
+  reason: string;
+}
+
+export interface DashboardNewsCorrelation {
+  id: string;
+  signal_id: string;
+  technical_score: number;
+  fundamental_score: number;
+  news_risk_score: number;
+  alignment_status: string;
+  decision_override: string;
+  created_at: string;
+  notes?: string | null;
+}
+
+export interface DashboardNewsSummary {
+  current_sentiment: DashboardFundamentalSentiment;
+  active_restrictions: DashboardNewsRestriction[];
+  upcoming_events: DashboardEconomicEvent[];
+  recent_events: DashboardEconomicEvent[];
+  is_trading_blocked: boolean;
+  blocked_reason: string | null;
+  alignment_stats: {
+    total_correlated_signals: number;
+    aligned_count: number;
+    divergent_count: number;
+    blocked_count: number;
+    neutral_count: number;
+    aligned_ratio_pct: number;
+    blocked_ratio_pct: number;
+  };
+}
+
