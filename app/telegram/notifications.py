@@ -162,3 +162,124 @@ class SignalNotificationService:
         raise TelegramDeliveryError(
             f"failed to deliver signal {signal.signal_id} to chat {chat_id}: {last_error}"
         ) from last_error
+
+
+class NewsNotificationService:
+    """Send dedicated XAU/USD economic news and fundamental status notifications."""
+
+    def __init__(
+        self,
+        sender: TelegramSender,
+        authorization: TelegramAuthorization,
+        *,
+        retries: int = 2,
+        retry_delay_seconds: float = 0.5,
+        sleeper: Callable[[float], None] = sleep,
+    ) -> None:
+        self._sender = sender
+        self._authorization = authorization
+        self._retries = retries
+        self._retry_delay_seconds = retry_delay_seconds
+        self._sleeper = sleeper
+
+    def send_news_alert(
+        self,
+        chat_id: int,
+        *,
+        event_title: str,
+        impact: str,
+        currency: str = "USD",
+        previous: str | None = None,
+        forecast: str | None = None,
+        actual: str | None = None,
+        fundamental_bias: str = "NEUTRAL",
+        news_risk: str = "HIGH",
+        trading_status: str = "BLOCKED",
+        reason: str = "Upcoming high-impact US macroeconomic data.",
+        next_review: str = "After release and market stabilization.",
+    ) -> None:
+        """Format and dispatch the gold economic news alert."""
+        self._authorization.require_authorized(chat_id)
+        impact_icon = "🔴 HIGH" if "HIGH" in impact.upper() else ("🟠 MEDIUM" if "MED" in impact.upper() else "🟡 LOW")
+        status_icon = "⛔ BLOCKED" if "BLOCK" in trading_status.upper() else "⚠️ RESTRICTED"
+        text = (
+            "🚨 XAU/USD ECONOMIC NEWS ALERT\n\n"
+            f"Event: {event_title}\n"
+            f"Currency: {currency}\n"
+            f"Impact: {impact_icon}\n\n"
+            f"Previous: {previous or 'N/A'}\n"
+            f"Forecast: {forecast or 'N/A'}\n"
+            f"Actual: {actual or 'Pending ⏳'}\n\n"
+            f"Gold Fundamental Bias: {fundamental_bias}\n"
+            f"News Risk: {news_risk}\n\n"
+            f"Trading Status: {status_icon}\n\n"
+            f"Reason: {reason}\n\n"
+            f"Next Review: {next_review}"
+        )
+        self._send_raw(chat_id, text)
+
+    def send_trading_resumed(
+        self,
+        chat_id: int,
+        *,
+        event_title: str,
+        actual: str | None = None,
+        forecast: str | None = None,
+        previous: str | None = None,
+        macro_impact: str = "Neutral Fed expectation",
+        fundamental_bias: str = "NEUTRAL GOLD",
+        spread: str = "Normal",
+        volatility_status: str = "STABILIZED",
+    ) -> None:
+        """Notify that market stabilization checks have passed and trading is resumed."""
+        self._authorization.require_authorized(chat_id)
+        text = (
+            "✅ XAU/USD TRADING RESUMED\n\n"
+            f"Event Passed: {event_title}\n"
+            + (
+                f"Actual: {actual} (Forecast: {forecast or 'N/A'}, Previous: {previous or 'N/A'})\n"
+                if actual
+                else ""
+            )
+            + f"Macro Impact: {macro_impact}\n\n"
+            f"Gold Fundamental Bias: {fundamental_bias}\n"
+            f"Market Volatility: {volatility_status} (Spread: {spread})\n"
+            "Trading Status: 🟢 ACTIVE\n\n"
+            "Technical scanning resumed on M15 / H1."
+        )
+        self._send_raw(chat_id, text)
+
+    def send_fundamental_bias_change(
+        self,
+        chat_id: int,
+        *,
+        old_bias: str,
+        new_bias: str,
+        net_score: int,
+        trigger_event: str,
+        reason: str,
+    ) -> None:
+        """Notify when aggregate fundamental outlook for Gold shifts."""
+        self._authorization.require_authorized(chat_id)
+        icon = "🟢" if "BULLISH" in new_bias else ("🔴" if "BEARISH" in new_bias else "⚪")
+        text = (
+            f"📊 XAU/USD FUNDAMENTAL BIAS UPDATE\n\n"
+            f"Shift: {old_bias} ➔ {icon} {new_bias}\n"
+            f"Macro Sentiment Score: {net_score:+d}/100\n"
+            f"Trigger Event: {trigger_event}\n\n"
+            f"Analysis: {reason}"
+        )
+        self._send_raw(chat_id, text)
+
+    def _send_raw(self, chat_id: int, text: str) -> None:
+        last_error: Exception | None = None
+        for attempt in range(1, self._retries + 2):
+            try:
+                self._sender.send_message(chat_id, text, ())
+                return
+            except Exception as exc:
+                last_error = exc
+                if attempt <= self._retries:
+                    self._sleeper(self._retry_delay_seconds)
+        logger.error("Failed to send news notification to %s: %s", chat_id, last_error)
+
