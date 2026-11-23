@@ -69,9 +69,14 @@ export function TradeDetailSheet({
           <SheetTitle className="text-base font-semibold tracking-tight text-foreground pt-1">
             Détails de l'Exécution du Trade
           </SheetTitle>
-          <SheetDescription className="text-xs font-mono text-muted-foreground truncate">
-            ID: {trade.id}
-          </SheetDescription>
+          <div className="flex flex-col gap-0.5 pt-1">
+            <span className="text-[11px] font-mono text-muted-foreground truncate">
+              Trade ID: {trade.id}
+            </span>
+            <span className="text-[11px] font-mono text-sky-500 dark:text-sky-400 truncate">
+              Signal Telegram ID: {trade.signal_id}
+            </span>
+          </div>
         </SheetHeader>
 
         <div className="space-y-4 py-4 text-xs">
