@@ -13,6 +13,7 @@ import {
   DashboardTpAnalyticsSummary,
   DashboardStrategyBenchmark,
   DashboardSignalQualityReport,
+  DashboardNewsSummary,
 } from "@/lib/types";
 import { DashboardHeader } from "@/components/dashboard/header";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -26,6 +27,7 @@ import { StrategyBenchmarkPanel } from "@/components/dashboard/strategy-benchmar
 import { SignalQualityPanel } from "@/components/dashboard/signal-quality-panel";
 import { BotLogPanel } from "@/components/dashboard/bot-log-panel";
 import { LiveSignalsGrid } from "@/components/dashboard/live-signals-grid";
+import { EconomicNewsPanel } from "@/components/dashboard/economic-news-panel";
 
 import {
   BarChart3,
@@ -36,6 +38,7 @@ import {
   Target,
   Compass,
   Sliders,
+  Newspaper,
 } from "lucide-react";
 
 interface DashboardClientPageProps {
@@ -51,6 +54,7 @@ interface DashboardClientPageProps {
   tpAnalytics: DashboardTpAnalyticsSummary;
   strategyBenchmarks: DashboardStrategyBenchmark[];
   signalQuality: DashboardSignalQualityReport;
+  newsSummary: DashboardNewsSummary;
 }
 
 export function DashboardClientPage({
@@ -66,6 +70,7 @@ export function DashboardClientPage({
   tpAnalytics,
   strategyBenchmarks,
   signalQuality,
+  newsSummary,
 }: DashboardClientPageProps) {
   return (
     <div className="min-h-screen flex flex-col">
@@ -101,6 +106,10 @@ export function DashboardClientPage({
             <TabsTrigger value="calibration" className="gap-1.5">
               <Sliders className="h-3.5 w-3.5 text-emerald-500" />
               Qualité des Signaux
+            </TabsTrigger>
+            <TabsTrigger value="news" className="gap-1.5">
+              <Newspaper className="h-3.5 w-3.5 text-amber-500" />
+              Actualités & Fondamentaux
             </TabsTrigger>
             <TabsTrigger value="signals" className="gap-1.5">
               <Radio className="h-3.5 w-3.5" />
@@ -156,6 +165,11 @@ export function DashboardClientPage({
           <TabsContent value="signals" className="space-y-5">
             <LiveSignalsGrid signals={signals.items} total={signals.total} />
             <BotLogPanel />
+          </TabsContent>
+
+          {/* ───── Tab 9: Actualités & Fondamentaux XAU/USD ───── */}
+          <TabsContent value="news">
+            <EconomicNewsPanel summary={newsSummary} />
           </TabsContent>
         </Tabs>
       </main>
