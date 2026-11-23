@@ -12,10 +12,12 @@ from app.ai.nvidia_provider import NvidiaProvider
 from app.ai.orchestrator import AIOrchestrator
 from app.config import Settings, get_settings
 from app.database.repositories import (
+    EconomicEventRepository,
     SignalRepository,
     StrategyRepository,
     SymbolRepository,
 )
+from app.news.calendar_sync import CalendarSyncManager
 from app.database.session import session_scope
 from app.logging_config import configure_logging
 from app.market_data.candle_collector import CandleCollector, timeframe_interval
@@ -86,6 +88,7 @@ class MarketDataProcess:
         alerts: AlertService | None = None,
         metrics: TradingMetrics | None = None,
         signal_worker: SignalGenerationWorker | None = None,
+        calendar_sync: CalendarSyncManager | None = None,
     ) -> None:
         if lookback_candles < 2:
             raise ValueError("lookback_candles must be at least 2")
@@ -97,6 +100,8 @@ class MarketDataProcess:
         self._alerts = alerts
         self._metrics = metrics
         self._signal_worker = signal_worker
+        self._calendar_sync = calendar_sync
+        self._last_calendar_sync: datetime | None = None
         self._scheduler = MarketDataScheduler(
             {
                 "M15": lambda: self._run_timeframe("M15"),
@@ -208,6 +213,32 @@ class MarketDataProcess:
                     )
                     continue
 
+                # Evaluate dynamic economic news risk for XAU/USD
+                eval_news_status = self._news_status
+                news_risk_info = None
+                if self._calendar_sync is not None:
+                    try:
+                        if (
+                            self._last_calendar_sync is None
+                            or (current - self._last_calendar_sync) > timedelta(minutes=30)
+                        ):
+                            self._calendar_sync.sync(session, now=current)
+                            self._last_calendar_sync = current
+
+                        news_risk_info = self._calendar_sync.get_risk_assessment(
+                            current, current_spread=d_ask - d_bid, m15_df=m15_df, session=session
+                        )
+                        if not news_risk_info.can_trade or news_risk_info.is_blackout:
+                            eval_news_status = "BLACKOUT"
+                            logger.info(
+                                "XAU/USD trading blackout active: %s",
+                                "; ".join(news_risk_info.reasons),
+                            )
+                        else:
+                            eval_news_status = "CLEAR"
+                    except Exception as err:
+                        logger.warning("Error evaluating dynamic news risk: %s", err)
+
                 request = WorkerEvaluationRequest(
                     symbol=canonical_symbol,
                     symbol_id=symbol_record.id,
@@ -219,7 +250,7 @@ class MarketDataProcess:
                     ask=d_ask,
                     max_spread=Decimal("3.0"),
                     min_risk_reward=Decimal("2.0"),
-                    news_status=self._news_status,
+                    news_status=eval_news_status,
                     account_equity=Decimal(str(acct.equity)),
                     risk_per_trade=Decimal("0.005"),
                     max_risk_per_trade=Decimal("0.01"),
@@ -241,6 +272,36 @@ class MarketDataProcess:
                         res.status,
                         res.reason,
                     )
+                    if res.signal is not None and self._calendar_sync is not None:
+                        try:
+                            event_repo = EconomicEventRepository(session)
+                            latest_sent = event_repo.get_latest_sentiment()
+                            conf_score = (
+                                res.deterministic_result.strategy.confidence_score
+                                if res.deterministic_result
+                                else 75
+                            )
+                            event_repo.record_signal_correlation(
+                                signal_id=res.signal.id,
+                                technical_score=conf_score or 75,
+                                fundamental_score=latest_sent.net_score if latest_sent else 0,
+                                news_risk_score=news_risk_info.risk_score if news_risk_info else 0,
+                                alignment_status=(
+                                    "ALIGNED"
+                                    if latest_sent
+                                    and (
+                                        (res.signal.direction == "BUY" and "BULLISH" in latest_sent.current_bias)
+                                        or (res.signal.direction == "SELL" and "BEARISH" in latest_sent.current_bias)
+                                    )
+                                    else "NEUTRAL_NEWS"
+                                ),
+                                decision_override="PASSED",
+                                sentiment_id=latest_sent.id if latest_sent else None,
+                                notes=f"Evaluated with news status {eval_news_status}",
+                            )
+                        except Exception as corr_err:
+                            logger.warning("Could not record news signal correlation: %s", corr_err)
+
                     results.append(res)
                 except Exception:
                     logger.exception(
@@ -379,6 +440,8 @@ def build_process(settings: Settings | None = None) -> MarketDataProcess:
         telegram_chat_ids=chat_ids,
     )
 
+    calendar_sync = CalendarSyncManager()
+
     return MarketDataProcess(
         MetaTrader5Connector(current.mt5_path),
         current.get_mt5_symbol_mappings(),
@@ -389,6 +452,7 @@ def build_process(settings: Settings | None = None) -> MarketDataProcess:
         alerts=AlertService(LoggingAlertSink()),
         metrics=TradingMetrics(),
         signal_worker=signal_worker,
+        calendar_sync=calendar_sync,
     )
 
 
