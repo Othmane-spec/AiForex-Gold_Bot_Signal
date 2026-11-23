@@ -344,3 +344,171 @@ class SystemEvent(Base):
     occurred_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )
+
+
+class EconomicEvent(Base):
+    """Monitored macroeconomic calendar event."""
+
+    __tablename__ = "economic_events"
+    __table_args__ = (
+        UniqueConstraint("event_key", name="uq_economic_events_key"),
+        Index("ix_economic_events_scheduled", "scheduled_at"),
+        Index("ix_economic_events_impact", "impact_level"),
+        Index("ix_economic_events_currency", "currency"),
+    )
+
+    id: Mapped[UUID] = uuid_column()
+    event_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    title: Mapped[str] = mapped_column(String(256), nullable=False)
+    country: Mapped[str] = mapped_column(String(8), default="USD", nullable=False)
+    currency: Mapped[str] = mapped_column(String(8), default="USD", nullable=False)
+    scheduled_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    impact_level: Mapped[str] = mapped_column(
+        String(16), nullable=False
+    )  # "HIGH", "MEDIUM", "LOW"
+    previous_value: Mapped[Decimal | None] = mapped_column(Financial)
+    previous_raw: Mapped[str | None] = mapped_column(String(64))
+    forecast_value: Mapped[Decimal | None] = mapped_column(Financial)
+    forecast_raw: Mapped[str | None] = mapped_column(String(64))
+    actual_value: Mapped[Decimal | None] = mapped_column(Financial)
+    actual_raw: Mapped[str | None] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(
+        String(32), default="SCHEDULED", nullable=False
+    )  # "SCHEDULED", "RELEASED", "CANCELLED", "REVISED"
+    source: Mapped[str] = mapped_column(
+        String(64), default="FOREX_FACTORY", nullable=False
+    )
+    raw_payload: Mapped[dict[str, Any] | None] = mapped_column(StructuredJSON)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+
+
+class NewsImpactAnalysis(Base):
+    """Fundamental analysis of an economic event's impact on Gold."""
+
+    __tablename__ = "news_impact_analysis"
+    __table_args__ = (
+        Index("ix_news_impact_event_id", "event_id"),
+        Index("ix_news_impact_analyzed_at", "analyzed_at"),
+    )
+
+    id: Mapped[UUID] = uuid_column()
+    event_id: Mapped[UUID] = mapped_column(
+        ForeignKey("economic_events.id"), nullable=False
+    )
+    analyzed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    surprise_magnitude: Mapped[Decimal | None] = mapped_column(Financial)
+    fed_policy_impact: Mapped[str] = mapped_column(
+        String(32), nullable=False
+    )  # "HAWKISH", "DOVISH", "NEUTRAL", "UNCERTAIN"
+    gold_bias: Mapped[str] = mapped_column(
+        String(32), nullable=False
+    )  # "BULLISH GOLD", "BEARISH GOLD", "NEUTRAL GOLD", "HIGH UNCERTAINTY"
+    fundamental_score: Mapped[int] = mapped_column(
+        Integer, nullable=False
+    )  # -100 to +100
+    confidence_score: Mapped[int] = mapped_column(
+        Integer, nullable=False
+    )  # 0 to 100
+    narrative: Mapped[str] = mapped_column(Text, nullable=False)
+    analysis_metadata: Mapped[dict[str, Any]] = mapped_column(
+        "metadata", StructuredJSON, nullable=False, default=dict
+    )
+
+
+class GoldFundamentalSentiment(Base):
+    """Aggregate macroeconomic sentiment snapshot for XAU/USD."""
+
+    __tablename__ = "gold_fundamental_sentiment"
+    __table_args__ = (
+        Index("ix_gold_fundamental_calculated_at", "calculated_at"),
+    )
+
+    id: Mapped[UUID] = uuid_column()
+    calculated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    current_bias: Mapped[str] = mapped_column(
+        String(32), nullable=False
+    )  # "BULLISH GOLD", "BEARISH GOLD", "NEUTRAL GOLD", "HIGH UNCERTAINTY"
+    net_score: Mapped[int] = mapped_column(Integer, nullable=False)  # -100 to +100
+    real_yield_factor: Mapped[Decimal | None] = mapped_column(Financial)
+    dxy_momentum_factor: Mapped[Decimal | None] = mapped_column(Financial)
+    regime: Mapped[str] = mapped_column(String(64), nullable=False)
+    sentiment_metadata: Mapped[dict[str, Any]] = mapped_column(
+        "metadata", StructuredJSON, nullable=False, default=dict
+    )
+
+
+class NewsTradingRestriction(Base):
+    """Audit log of blackout windows and stabilization periods."""
+
+    __tablename__ = "news_trading_restrictions"
+    __table_args__ = (
+        Index("ix_news_restrictions_status", "restriction_status"),
+        Index("ix_news_restrictions_window", "blackout_start", "blackout_end"),
+    )
+
+    id: Mapped[UUID] = uuid_column()
+    event_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("economic_events.id")
+    )
+    blackout_start: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    blackout_end: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    actual_resumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    restriction_status: Mapped[str] = mapped_column(
+        String(32), nullable=False
+    )  # "PENDING", "ACTIVE", "STABILIZATION_HOLD", "CLEARED"
+    extended_for_stability: Mapped[bool] = mapped_column(
+        Boolean, default=False, nullable=False
+    )
+    exit_spread: Mapped[Decimal | None] = mapped_column(Financial)
+    exit_atr_ratio: Mapped[Decimal | None] = mapped_column(Financial)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+
+
+class NewsSignalCorrelation(Base):
+    """Link between an issued signal and the fundamental & news context."""
+
+    __tablename__ = "news_signal_correlation"
+    __table_args__ = (
+        UniqueConstraint("signal_id", name="uq_news_signal_correlation_signal"),
+        Index("ix_news_signal_alignment", "alignment_status"),
+    )
+
+    id: Mapped[UUID] = uuid_column()
+    signal_id: Mapped[UUID] = mapped_column(ForeignKey("signals.id"), nullable=False)
+    impact_analysis_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("news_impact_analysis.id")
+    )
+    sentiment_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("gold_fundamental_sentiment.id")
+    )
+    technical_score: Mapped[int] = mapped_column(Integer, nullable=False)
+    fundamental_score: Mapped[int] = mapped_column(Integer, nullable=False)
+    news_risk_score: Mapped[int] = mapped_column(Integer, nullable=False)
+    alignment_status: Mapped[str] = mapped_column(
+        String(32), nullable=False
+    )  # "ALIGNED", "DIVERGENT", "NEUTRAL_NEWS", "BLOCKED_BY_NEWS"
+    decision_override: Mapped[str] = mapped_column(
+        String(32), nullable=False
+    )  # "PASSED", "PENALIZED", "BLOCKED"
+    notes: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
