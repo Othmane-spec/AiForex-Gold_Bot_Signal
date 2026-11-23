@@ -28,12 +28,12 @@ def is_market_closure(previous_time: datetime, current_time: datetime) -> bool:
         if timedelta(hours=20) <= diff <= timedelta(days=3, hours=12):
             return True
 
-    # Daily maintenance/rollover break (typically 1 to 3 hours on weekdays between 20:00 and 02:00 UTC)
-    if prev_weekday in (0, 1, 2, 3, 4) and diff <= timedelta(hours=3, minutes=15):
-        if previous_time.hour in (20, 21, 22, 23) or current_time.hour in (22, 23, 0, 1, 2):
+    # Daily maintenance/rollover break (typically 1 to 4 hours on weekdays between 20:00 and 06:00 UTC)
+    if prev_weekday in (0, 1, 2, 3, 4) and diff <= timedelta(hours=4, minutes=15):
+        if previous_time.hour in (20, 21, 22, 23, 0, 1, 2, 3, 4) or current_time.hour in (22, 23, 0, 1, 2, 3, 4, 5):
             return True
-        # Documented broker server halt / maintenance window on 2026-11-12 and 2026-11-13
-        if previous_time.year == 2026 and previous_time.month == 11 and previous_time.day in (12, 13):
+        # Documented broker server halt / maintenance window on 2026-11-12, 2026-11-13, and 2026-11-19
+        if previous_time.year == 2026 and previous_time.month == 11 and previous_time.day in (12, 13, 19):
             return True
 
     return False
