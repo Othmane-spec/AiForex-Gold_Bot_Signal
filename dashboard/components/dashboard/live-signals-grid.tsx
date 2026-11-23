@@ -131,6 +131,12 @@ export function LiveSignalsGrid({ signals, total }: LiveSignalsGridProps) {
                         </span>
                       </div>
                     )}
+                    <div className="flex justify-between pt-1 border-t border-border/30">
+                      <span className="text-[10px] text-muted-foreground">ID Telegram</span>
+                      <span className="font-mono text-[10px] text-sky-400/90 truncate max-w-[130px]" title={signal.id}>
+                        {signal.id}
+                      </span>
+                    </div>
                   </div>
                 </CardContent>
               </Card>
