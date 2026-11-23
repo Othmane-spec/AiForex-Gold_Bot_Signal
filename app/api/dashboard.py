@@ -15,7 +15,12 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.database.models.entities import (
+    EconomicEvent,
+    GoldFundamentalSentiment,
     MarketCandle,
+    NewsImpactAnalysis,
+    NewsSignalCorrelation,
+    NewsTradingRestriction,
     PerformanceTrade,
     RiskAssessment,
     Signal,
@@ -24,6 +29,7 @@ from app.database.models.entities import (
     TradeOutcome,
     UserExecution,
 )
+from app.database.repositories import EconomicEventRepository
 from app.database.session import create_session_factory
 from app.learning.loss_analyzer import ForensicLossAnalyzer
 from app.learning.parameter_advisor import ParameterAdvisor
@@ -282,6 +288,79 @@ class DashboardTpSlScenario(BaseModel):
     net_r: Decimal
     profit_factor: Decimal
     average_r: Decimal
+
+
+class DashboardEconomicEvent(BaseModel):
+    """Economic event representation for the dashboard."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    event_key: str
+    title: str
+    country: str
+    currency: str
+    scheduled_at: datetime
+    impact_level: str
+    previous_raw: str | None
+    forecast_raw: str | None
+    actual_raw: str | None
+    status: str
+    gold_bias: str | None = None
+    fundamental_score: int | None = None
+    narrative: str | None = None
+
+
+class DashboardFundamentalSentiment(BaseModel):
+    """Current macroeconomic sentiment snapshot for Gold."""
+
+    calculated_at: datetime
+    current_bias: str
+    net_score: int
+    regime: str
+    active_analyses_count: int
+    real_yield_factor: Decimal | None = None
+    dxy_momentum_factor: Decimal | None = None
+
+
+class DashboardNewsRestriction(BaseModel):
+    """Trading restriction and blackout record."""
+
+    id: UUID
+    event_title: str | None
+    blackout_start: datetime
+    blackout_end: datetime
+    actual_resumed_at: datetime | None
+    restriction_status: str
+    extended_for_stability: bool
+    exit_spread: Decimal | None
+    reason: str
+
+
+class DashboardNewsCorrelation(BaseModel):
+    """Link between trading signals and fundamental context."""
+
+    id: UUID
+    signal_id: UUID
+    technical_score: int
+    fundamental_score: int
+    news_risk_score: int
+    alignment_status: str
+    decision_override: str
+    created_at: datetime
+    notes: str | None = None
+
+
+class DashboardNewsSummary(BaseModel):
+    """Complete summary for the dashboard Economic News tab."""
+
+    current_sentiment: DashboardFundamentalSentiment
+    active_restrictions: list[DashboardNewsRestriction]
+    upcoming_events: list[DashboardEconomicEvent]
+    recent_events: list[DashboardEconomicEvent]
+    is_trading_blocked: bool
+    blocked_reason: str | None
+    alignment_stats: dict[str, Any]
 
 
 def _require_dashboard_token(
@@ -1144,5 +1223,253 @@ def get_score_calibration() -> DashboardSignalQualityReport:
         return res
     finally:
         session.close()
+
+
+@router.get(
+    "/news/summary",
+    response_model=DashboardNewsSummary,
+    dependencies=[Depends(_require_dashboard_token)],
+)
+def get_news_summary() -> DashboardNewsSummary:
+    """Return aggregated economic news summary, Gold sentiment, and active blackout restrictions."""
+    cached = _dashboard_cache.get("news:summary")
+    if cached is not None:
+        return cached
+
+    session = _dashboard_session()
+    try:
+        repo = EconomicEventRepository(session)
+        now = datetime.now(UTC)
+
+        # 1. Latest Sentiment
+        db_sent = repo.get_latest_sentiment()
+        if db_sent is not None:
+            sentiment = DashboardFundamentalSentiment(
+                calculated_at=db_sent.calculated_at,
+                current_bias=db_sent.current_bias,
+                net_score=db_sent.net_score,
+                regime=db_sent.regime,
+                active_analyses_count=int(
+                    db_sent.sentiment_metadata.get("active_analyses_count", 0)
+                ),
+                real_yield_factor=db_sent.real_yield_factor,
+                dxy_momentum_factor=db_sent.dxy_momentum_factor,
+            )
+        else:
+            sentiment = DashboardFundamentalSentiment(
+                calculated_at=now,
+                current_bias="NEUTRAL GOLD",
+                net_score=0,
+                regime="BALANCED_MACRO_REGIME",
+                active_analyses_count=0,
+            )
+
+        # 2. Active Restrictions
+        db_restrictions = repo.get_active_restrictions(now)
+        active_restrictions: list[DashboardNewsRestriction] = []
+        is_blocked = False
+        blocked_reason: str | None = None
+
+        for r in db_restrictions:
+            evt_title = None
+            if r.event_id is not None:
+                evt = session.get(EconomicEvent, r.event_id)
+                evt_title = evt.title if evt else None
+            active_restrictions.append(
+                DashboardNewsRestriction(
+                    id=r.id,
+                    event_title=evt_title,
+                    blackout_start=r.blackout_start,
+                    blackout_end=r.blackout_end,
+                    actual_resumed_at=r.actual_resumed_at,
+                    restriction_status=r.restriction_status,
+                    extended_for_stability=r.extended_for_stability,
+                    exit_spread=r.exit_spread,
+                    reason=r.reason,
+                )
+            )
+            is_blocked = True
+            blocked_reason = r.reason
+
+        # 3. Upcoming Events (next 7 days)
+        upcoming_db = repo.list_upcoming(now, window=timedelta(days=7))
+        upcoming_items = [
+            DashboardEconomicEvent(
+                id=e.id,
+                event_key=e.event_key,
+                title=e.title,
+                country=e.country,
+                currency=e.currency,
+                scheduled_at=e.scheduled_at,
+                impact_level=e.impact_level,
+                previous_raw=e.previous_raw,
+                forecast_raw=e.forecast_raw,
+                actual_raw=e.actual_raw,
+                status=e.status,
+            )
+            for e in upcoming_db[:30]
+        ]
+
+        # 4. Recent Events (last 48 hours)
+        recent_db = repo.list_in_range(now - timedelta(days=2), now)
+        recent_items: list[DashboardEconomicEvent] = []
+        for e in recent_db[-20:]:
+            # Check if there is an impact analysis
+            analysis = session.scalar(
+                select(NewsImpactAnalysis)
+                .where(NewsImpactAnalysis.event_id == e.id)
+                .order_by(NewsImpactAnalysis.analyzed_at.desc())
+                .limit(1)
+            )
+            recent_items.append(
+                DashboardEconomicEvent(
+                    id=e.id,
+                    event_key=e.event_key,
+                    title=e.title,
+                    country=e.country,
+                    currency=e.currency,
+                    scheduled_at=e.scheduled_at,
+                    impact_level=e.impact_level,
+                    previous_raw=e.previous_raw,
+                    forecast_raw=e.forecast_raw,
+                    actual_raw=e.actual_raw,
+                    status=e.status,
+                    gold_bias=analysis.gold_bias if analysis else None,
+                    fundamental_score=analysis.fundamental_score if analysis else None,
+                    narrative=analysis.narrative if analysis else None,
+                )
+            )
+
+        # 5. Alignment Statistics
+        correlations = repo.list_signal_correlations(limit=100)
+        total_corr = len(correlations)
+        aligned_count = sum(1 for c in correlations if c.alignment_status == "ALIGNED")
+        divergent_count = sum(1 for c in correlations if c.alignment_status == "DIVERGENT")
+        blocked_count = sum(1 for c in correlations if c.alignment_status == "BLOCKED_BY_NEWS")
+        neutral_count = sum(1 for c in correlations if c.alignment_status == "NEUTRAL_NEWS")
+
+        alignment_stats = {
+            "total_correlated_signals": total_corr,
+            "aligned_count": aligned_count,
+            "divergent_count": divergent_count,
+            "blocked_count": blocked_count,
+            "neutral_count": neutral_count,
+            "aligned_ratio_pct": round((aligned_count / total_corr * 100), 1) if total_corr > 0 else 0,
+            "blocked_ratio_pct": round((blocked_count / total_corr * 100), 1) if total_corr > 0 else 0,
+        }
+
+        res = DashboardNewsSummary(
+            current_sentiment=sentiment,
+            active_restrictions=active_restrictions,
+            upcoming_events=upcoming_items,
+            recent_events=recent_items,
+            is_trading_blocked=is_blocked,
+            blocked_reason=blocked_reason,
+            alignment_stats=alignment_stats,
+        )
+        _dashboard_cache.set("news:summary", res, ttl_seconds=15.0)
+        return res
+    finally:
+        session.close()
+
+
+@router.get(
+    "/news/events",
+    response_model=list[DashboardEconomicEvent],
+    dependencies=[Depends(_require_dashboard_token)],
+)
+def get_news_events(
+    days: Annotated[int, Query(ge=1, le=14)] = 7,
+    impact: Annotated[str | None, Query()] = None,
+) -> list[DashboardEconomicEvent]:
+    """Return upcoming economic calendar events with optional impact filtering."""
+    session = _dashboard_session()
+    try:
+        repo = EconomicEventRepository(session)
+        now = datetime.now(UTC)
+        impact_levels = (impact.upper(),) if impact else None
+        db_events = repo.list_upcoming(
+            now, window=timedelta(days=days), impact_levels=impact_levels
+        )
+        return [
+            DashboardEconomicEvent(
+                id=e.id,
+                event_key=e.event_key,
+                title=e.title,
+                country=e.country,
+                currency=e.currency,
+                scheduled_at=e.scheduled_at,
+                impact_level=e.impact_level,
+                previous_raw=e.previous_raw,
+                forecast_raw=e.forecast_raw,
+                actual_raw=e.actual_raw,
+                status=e.status,
+            )
+            for e in db_events
+        ]
+    finally:
+        session.close()
+
+
+@router.get(
+    "/news/restrictions",
+    response_model=list[DashboardNewsRestriction],
+    dependencies=[Depends(_require_dashboard_token)],
+)
+def get_news_restrictions() -> list[DashboardNewsRestriction]:
+    """Return active and recent blackout restrictions."""
+    session = _dashboard_session()
+    try:
+        repo = EconomicEventRepository(session)
+        now = datetime.now(UTC)
+        active = repo.get_active_restrictions(now)
+        return [
+            DashboardNewsRestriction(
+                id=r.id,
+                event_title=None,
+                blackout_start=r.blackout_start,
+                blackout_end=r.blackout_end,
+                actual_resumed_at=r.actual_resumed_at,
+                restriction_status=r.restriction_status,
+                extended_for_stability=r.extended_for_stability,
+                exit_spread=r.exit_spread,
+                reason=r.reason,
+            )
+            for r in active
+        ]
+    finally:
+        session.close()
+
+
+@router.get(
+    "/news/correlations",
+    response_model=list[DashboardNewsCorrelation],
+    dependencies=[Depends(_require_dashboard_token)],
+)
+def get_news_correlations(
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> list[DashboardNewsCorrelation]:
+    """Return historical links between trading signals and fundamental context."""
+    session = _dashboard_session()
+    try:
+        repo = EconomicEventRepository(session)
+        records = repo.list_signal_correlations(limit=limit)
+        return [
+            DashboardNewsCorrelation(
+                id=c.id,
+                signal_id=c.signal_id,
+                technical_score=c.technical_score,
+                fundamental_score=c.fundamental_score,
+                news_risk_score=c.news_risk_score,
+                alignment_status=c.alignment_status,
+                decision_override=c.decision_override,
+                created_at=c.created_at,
+                notes=c.notes,
+            )
+            for c in records
+        ]
+    finally:
+        session.close()
+
 
 
