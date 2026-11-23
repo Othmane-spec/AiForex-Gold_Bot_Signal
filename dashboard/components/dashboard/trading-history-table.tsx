@@ -44,13 +44,30 @@ export const tradingHistoryColumns: ColumnDef<DashboardTrade, any>[] = [
   {
     accessorKey: "id",
     header: ({ column }) => (
-      <DataTableColumnHeader column={column} title="Trade ID" />
+      <DataTableColumnHeader column={column} title="ID (Trade / Signal)" />
     ),
-    cell: ({ row }) => (
-      <span className="font-mono text-muted-foreground text-[10px] truncate max-w-[80px] block">
-        {String(row.getValue("id")).slice(0, 8)}…
-      </span>
-    ),
+    cell: ({ row }) => {
+      const tradeId = String(row.original.id);
+      const signalId = String(row.original.signal_id || "");
+      return (
+        <div className="flex flex-col gap-0.5">
+          <span
+            className="font-mono text-foreground text-[10px] truncate max-w-[90px] block"
+            title={`Trade ID: ${tradeId}`}
+          >
+            {tradeId.slice(0, 8)}…
+          </span>
+          {signalId && (
+            <span
+              className="font-mono text-muted-foreground text-[9px] truncate max-w-[90px] block"
+              title={`Signal Telegram ID: ${signalId}`}
+            >
+              Sig: {signalId.slice(0, 8)}…
+            </span>
+          )}
+        </div>
+      );
+    },
     enableHiding: true,
   },
   {
@@ -286,8 +303,7 @@ export function TradingHistoryTable({
       <DataTable
         columns={columnsWithActions}
         data={trades}
-        searchPlaceholder="Rechercher par stratégie, session..."
-        searchColumn="strategy"
+        searchPlaceholder="Rechercher par stratégie, session, ID..."
         exportFilename="xauusd_historique_trades"
         isLoading={isLoading}
         onRefresh={onRefresh}
