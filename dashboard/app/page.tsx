@@ -4,6 +4,7 @@ import {
   DashboardTpAnalyticsSummary,
   DashboardStrategyBenchmark,
   DashboardSignalQualityReport,
+  DashboardNewsSummary,
 } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -94,6 +95,30 @@ const SIGNAL_QUALITY_FALLBACK: DashboardSignalQualityReport = {
   recommendation: "",
 };
 
+const NEWS_SUMMARY_FALLBACK: DashboardNewsSummary = {
+  current_sentiment: {
+    calculated_at: new Date().toISOString(),
+    current_bias: "NEUTRAL GOLD",
+    net_score: 0,
+    regime: "BALANCED_MACRO_REGIME",
+    active_analyses_count: 0,
+  },
+  active_restrictions: [],
+  upcoming_events: [],
+  recent_events: [],
+  is_trading_blocked: false,
+  blocked_reason: null,
+  alignment_stats: {
+    total_correlated_signals: 0,
+    aligned_count: 0,
+    divergent_count: 0,
+    blocked_count: 0,
+    neutral_count: 0,
+    aligned_ratio_pct: 0,
+    blocked_ratio_pct: 0,
+  },
+};
+
 export default async function DashboardPage() {
   const [
     performance,
@@ -108,6 +133,7 @@ export default async function DashboardPage() {
     tpAnalytics,
     strategyBenchmarks,
     signalQuality,
+    newsSummary,
   ] = await Promise.all([
     fetchJSON("/api/dashboard/performance?days=30&source=ALL", PERF_FALLBACK),
     fetchJSON("/api/dashboard/performance/trades?limit=100&source=ALL", []),
@@ -126,6 +152,7 @@ export default async function DashboardPage() {
     fetchJSON("/api/dashboard/optimization/tp-analytics", TP_ANALYTICS_FALLBACK),
     fetchJSON("/api/dashboard/optimization/strategy-benchmark", []),
     fetchJSON("/api/dashboard/optimization/score-calibration", SIGNAL_QUALITY_FALLBACK),
+    fetchJSON("/api/dashboard/news/summary", NEWS_SUMMARY_FALLBACK),
   ]);
 
   return (
@@ -142,6 +169,7 @@ export default async function DashboardPage() {
       tpAnalytics={tpAnalytics}
       strategyBenchmarks={strategyBenchmarks}
       signalQuality={signalQuality}
+      newsSummary={newsSummary}
     />
   );
 }
