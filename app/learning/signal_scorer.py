@@ -26,7 +26,10 @@ class SignalQualityScorer:
         rows = session.execute(
             select(PerformanceTrade, Signal)
             .join(Signal, PerformanceTrade.signal_id == Signal.id)
-            .where(PerformanceTrade.outcome.in_(["WIN", "LOSS", "PARTIAL_WIN", "BREAK_EVEN"]))
+            .where(
+                PerformanceTrade.outcome.in_(["WIN", "LOSS", "PARTIAL_WIN", "BREAK_EVEN"]),
+                Signal.status != "REJECTED",
+            )
         ).all()
 
         # Bucket stats initialization
