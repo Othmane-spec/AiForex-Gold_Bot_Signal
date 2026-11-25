@@ -22,6 +22,7 @@ class MarketDataScheduler:
         alerts: AlertService | None = None,
         poll_seconds: float = 1.0,
         sleeper: Callable[[float], None] = sleep,
+        on_tick: Callable[[datetime], None] | None = None,
     ) -> None:
         if set(jobs) - {"M15", "H1"}:
             raise ValueError("only M15 and H1 scheduler jobs are supported")
@@ -31,6 +32,7 @@ class MarketDataScheduler:
         self._alerts = alerts
         self._poll_seconds = poll_seconds
         self._sleeper = sleeper
+        self._on_tick = on_tick
         # Track last executed boundary per timeframe to avoid double-fire
         # and eliminate the fragile "now.second < 2" window.
         self._last_executed: dict[str, datetime] = {}
@@ -95,6 +97,8 @@ class MarketDataScheduler:
                 now = datetime.now(UTC).replace(microsecond=0)
                 if self.due_timeframes(now):
                     self.run_due(now)
+                if self._on_tick is not None:
+                    self._on_tick(now)
             except Exception as exc:
                 logger.exception("unexpected error in scheduler polling loop: %s", exc)
             self._sleeper(self._poll_seconds)
