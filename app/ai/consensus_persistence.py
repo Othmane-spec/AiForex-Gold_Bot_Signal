@@ -74,7 +74,11 @@ class ConsensusPersistenceService:
         }
         SystemEventRepository(session).record(
             event_type="ai.consensus.evaluated",
-            severity="INFO" if consensus.decision == "CANDIDATE" else "WARNING",
+            severity=(
+                "INFO"
+                if consensus.decision in {"CANDIDATE", "PROVIDER_FAILURE"}
+                else "WARNING"
+            ),
             message=consensus.reason,
             event_metadata=metadata,
             occurred_at=occurred_at,
