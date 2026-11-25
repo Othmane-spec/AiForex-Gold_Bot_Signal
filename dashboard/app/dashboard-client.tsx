@@ -28,6 +28,7 @@ import { SignalQualityPanel } from "@/components/dashboard/signal-quality-panel"
 import { BotLogPanel } from "@/components/dashboard/bot-log-panel";
 import { LiveSignalsGrid } from "@/components/dashboard/live-signals-grid";
 import { EconomicNewsPanel } from "@/components/dashboard/economic-news-panel";
+import { NotificationsPanel } from "@/components/dashboard/notifications-panel";
 
 import {
   BarChart3,
@@ -39,6 +40,7 @@ import {
   Compass,
   Sliders,
   Newspaper,
+  Bell,
 } from "lucide-react";
 
 interface DashboardClientPageProps {
@@ -115,6 +117,10 @@ export function DashboardClientPage({
               <Radio className="h-3.5 w-3.5" />
               Signaux & Logs
             </TabsTrigger>
+            <TabsTrigger value="notifications" className="gap-1.5">
+              <Bell className="h-3.5 w-3.5 text-amber-400" />
+              Notifications
+            </TabsTrigger>
           </TabsList>
 
           {/* ───── Tab 1: Performance Overview ───── */}
@@ -170,6 +176,11 @@ export function DashboardClientPage({
           {/* ───── Tab 9: Actualités & Fondamentaux XAU/USD ───── */}
           <TabsContent value="news">
             <EconomicNewsPanel summary={newsSummary} />
+          </TabsContent>
+
+          {/* ───── Tab 10: Notifications Telegram ───── */}
+          <TabsContent value="notifications">
+            <NotificationsPanel />
           </TabsContent>
         </Tabs>
       </main>
