@@ -122,3 +122,40 @@ def test_consensus_persistence_stores_sanitized_analyses_and_event() -> None:
         assert event is not None
         assert event.event_type == "ai.consensus.evaluated"
         assert "api_key" not in str(event.event_metadata).lower()
+
+
+def test_dual_provider_technical_failure_returns_provider_failure() -> None:
+    fast = FakeProvider("anthropic")
+    slow = FakeProvider("openai", delay=0.05)
+    result = AIOrchestrator((fast, slow), timeout_seconds=0.001).analyze(_context())
+
+    consensus = ConsensusEngine().evaluate(result, "XAUUSD")
+
+    assert consensus.decision == "PROVIDER_FAILURE"
+    assert consensus.is_provider_failure is True
+    assert consensus.direction is None
+
+
+def test_neutral_no_trade_response_reports_direction_conflict_not_invalid_levels() -> None:
+    from app.ai.schemas import AIResponseSchema
+
+    class NeutralNoTradeProvider(FakeProvider):
+        def analyze(self, prompt: str) -> AIResponseSchema:
+            resp = super().analyze(prompt)
+            return resp.model_copy(
+                update={
+                    "direction": "NEUTRAL",
+                    "market_bias": "NEUTRAL",
+                    "decision": "NO_TRADE",
+                }
+            )
+
+    result = AIOrchestrator(
+        (FakeProvider("anthropic"), NeutralNoTradeProvider("openai"))
+    ).analyze(_context())
+
+    consensus = ConsensusEngine().evaluate(result, "XAUUSD")
+
+    assert consensus.decision == "NO_TRADE"
+    assert consensus.is_provider_failure is False
+    assert "conflict or are neutral" in consensus.reason
