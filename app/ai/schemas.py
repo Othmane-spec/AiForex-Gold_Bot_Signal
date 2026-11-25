@@ -1,7 +1,7 @@
 """Pydantic schemas for safe AI inputs and outputs."""
 
 from decimal import Decimal
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -36,6 +36,7 @@ class MarketContext(BaseModel):
     current_bid: Decimal
     current_ask: Decimal
     strategy_version: str
+    deterministic_setup: dict[str, Any] | None = None
 
 
 class AIResponseSchema(BaseModel):
