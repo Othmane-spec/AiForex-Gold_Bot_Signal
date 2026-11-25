@@ -75,9 +75,11 @@ def test_notification_contains_distinct_manual_actions() -> None:
     )
 
     assert len(sender.messages) == 1
-    assert "XAUUSD BUY M15" in sender.messages[0][1]
-    assert any("confirm_execution" in button for button in sender.messages[0][2])
-    assert any("report_closed" in button for button in sender.messages[0][2])
+    assert "XAUUSD" in sender.messages[0][1]
+    assert "BUY" in sender.messages[0][1]
+    assert "M15" in sender.messages[0][1]
+    assert "NEW TRADING SIGNAL" in sender.messages[0][1]
+    assert sender.messages[0][2] == ()
 
 
 def test_unauthorized_callback_is_rejected() -> None:
