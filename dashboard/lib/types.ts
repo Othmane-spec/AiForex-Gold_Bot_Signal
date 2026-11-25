@@ -296,3 +296,54 @@ export interface DashboardNewsSummary {
   };
 }
 
+export interface NotificationSettings {
+  enable_new_signal: boolean;
+  enable_trade_live: boolean;
+  enable_trade_progress: boolean;
+  enable_trade_completed: boolean;
+  enable_daily_report: boolean;
+  enable_weekly_report: boolean;
+  daily_report_time: string;
+  weekly_report_day: string;
+  weekly_report_time: string;
+  timezone: string;
+  language: string;
+  logo_path: string | null;
+  brand_name: string;
+  telegram_configured: boolean;
+  chat_ids_count: number;
+  logo_available: boolean;
+}
+
+export interface NotificationDeliveryItem {
+  id: string;
+  event_key: string;
+  event_type: string;
+  signal_id: string | null;
+  chat_id: string;
+  status: string;
+  attempts: number;
+  last_error: string | null;
+  payload_preview: string | null;
+  sent_at: string | null;
+  created_at: string;
+}
+
+export interface NotificationHistoryResponse {
+  items: NotificationDeliveryItem[];
+  total: number;
+  failed_count: number;
+}
+
+export interface NotificationReportPreview {
+  kind: "daily" | "weekly";
+  html: string;
+  metrics: Record<string, string | number>;
+}
+
+export interface NotificationTestResult {
+  sent: number;
+  failed: number;
+  preview_html: string;
+}
+
