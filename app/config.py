@@ -87,9 +87,39 @@ class Settings(BaseSettings):
             "AI_ALLOW_SINGLE_MODEL", "BOT_AI_ALLOW_SINGLE_MODEL"
         ),
     )
-    ai_timeout_seconds: Annotated[float, Field(gt=0, le=120)] = 10.0
-    ai_max_retries: Annotated[int, Field(ge=0, le=5)] = 1
-    ai_retry_delay_seconds: Annotated[float, Field(ge=0, le=10)] = 0.25
+    ai_timeout_seconds: Annotated[
+        float,
+        Field(
+            default=45.0,
+            gt=0,
+            le=120,
+            validation_alias=AliasChoices(
+                "BOT_AI_TIMEOUT_SECONDS", "AI_TIMEOUT_SECONDS"
+            ),
+        ),
+    ] = 45.0
+    ai_max_retries: Annotated[
+        int,
+        Field(
+            default=1,
+            ge=0,
+            le=5,
+            validation_alias=AliasChoices(
+                "BOT_AI_MAX_RETRIES", "AI_MAX_RETRIES"
+            ),
+        ),
+    ] = 1
+    ai_retry_delay_seconds: Annotated[
+        float,
+        Field(
+            default=0.5,
+            ge=0,
+            le=10,
+            validation_alias=AliasChoices(
+                "BOT_AI_RETRY_DELAY_SECONDS", "AI_RETRY_DELAY_SECONDS"
+            ),
+        ),
+    ] = 0.5
     ai_requests_per_minute: Annotated[int, Field(gt=0, le=600)] = 60
     enable_auto_execution: bool = Field(
         default=False,
@@ -101,6 +131,37 @@ class Settings(BaseSettings):
     telegram_bot_token: SecretStr | None = None
     telegram_allowed_user_ids: Annotated[tuple[int, ...], NoDecode] = ()
     telegram_chat_ids: Annotated[tuple[int, ...], NoDecode] = ()
+    telegram_timezone: str = Field(
+        default="Africa/Casablanca",
+        validation_alias=AliasChoices("TELEGRAM_TIMEZONE", "BOT_TELEGRAM_TIMEZONE"),
+    )
+    telegram_daily_report_time: str = Field(
+        default="22:00",
+        validation_alias=AliasChoices(
+            "TELEGRAM_DAILY_REPORT_TIME", "BOT_TELEGRAM_DAILY_REPORT_TIME"
+        ),
+    )
+    telegram_weekly_report_day: str = Field(
+        default="FRIDAY",
+        validation_alias=AliasChoices(
+            "TELEGRAM_WEEKLY_REPORT_DAY", "BOT_TELEGRAM_WEEKLY_REPORT_DAY"
+        ),
+    )
+    telegram_weekly_report_time: str = Field(
+        default="22:05",
+        validation_alias=AliasChoices(
+            "TELEGRAM_WEEKLY_REPORT_TIME", "BOT_TELEGRAM_WEEKLY_REPORT_TIME"
+        ),
+    )
+    telegram_logo_path: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("TELEGRAM_LOGO_PATH", "BOT_TELEGRAM_LOGO_PATH"),
+    )
+    telegram_language: str = Field(
+        default="en",
+        validation_alias=AliasChoices("TELEGRAM_LANGUAGE", "BOT_TELEGRAM_LANGUAGE"),
+    )
+    telegram_rate_limit_per_second: Annotated[float, Field(gt=0, le=30)] = 20.0
     dashboard_read_token: SecretStr | None = None
 
     @field_validator("enable_auto_execution")
