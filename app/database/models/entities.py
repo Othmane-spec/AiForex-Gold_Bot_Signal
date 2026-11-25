@@ -7,6 +7,7 @@ from uuid import UUID
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     DateTime,
     ForeignKey,
@@ -509,6 +510,66 @@ class NewsSignalCorrelation(Base):
         String(32), nullable=False
     )  # "PASSED", "PENALIZED", "BLOCKED"
     notes: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+
+
+class NotificationPreference(Base):
+    """Configurable Telegram notification preferences and schedule."""
+
+    __tablename__ = "notification_preferences"
+
+    id: Mapped[UUID] = uuid_column()
+    singleton_key: Mapped[str] = mapped_column(
+        String(32), default="default", unique=True, nullable=False
+    )
+    enable_new_signal: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    enable_trade_live: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    enable_trade_progress: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    enable_trade_completed: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    enable_daily_report: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    enable_weekly_report: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    daily_report_time: Mapped[str] = mapped_column(String(5), default="22:00", nullable=False)
+    weekly_report_day: Mapped[str] = mapped_column(String(16), default="FRIDAY", nullable=False)
+    weekly_report_time: Mapped[str] = mapped_column(String(5), default="22:05", nullable=False)
+    timezone: Mapped[str] = mapped_column(
+        String(64), default="Africa/Casablanca", nullable=False
+    )
+    language: Mapped[str] = mapped_column(String(8), default="en", nullable=False)
+    logo_path: Mapped[str | None] = mapped_column(String(256))
+    brand_name: Mapped[str] = mapped_column(
+        String(128), default="XAUUSD Gold Signal Engine", nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+
+
+class NotificationDelivery(Base):
+    """Durable, idempotent audit log of every Telegram notification."""
+
+    __tablename__ = "notification_deliveries"
+    __table_args__ = (
+        UniqueConstraint("event_key", name="uq_notification_deliveries_event_key"),
+        Index("ix_notification_deliveries_status", "status"),
+        Index("ix_notification_deliveries_event_type", "event_type"),
+        Index("ix_notification_deliveries_created_at", "created_at"),
+        Index("ix_notification_deliveries_signal_id", "signal_id"),
+    )
+
+    id: Mapped[UUID] = uuid_column()
+    event_key: Mapped[str] = mapped_column(String(192), nullable=False)
+    event_type: Mapped[str] = mapped_column(String(48), nullable=False)
+    signal_id: Mapped[UUID | None] = mapped_column(ForeignKey("signals.id"))
+    chat_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    telegram_message_id: Mapped[int | None] = mapped_column(BigInteger)
+    reply_to_message_id: Mapped[int | None] = mapped_column(BigInteger)
+    status: Mapped[str] = mapped_column(String(24), nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_error: Mapped[str | None] = mapped_column(Text)
+    payload_preview: Mapped[str | None] = mapped_column(Text)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )
