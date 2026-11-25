@@ -49,10 +49,15 @@ from app.strategies.strategy_engine import StrategyEngine
 from app.strategies.strategy_registry import StrategyRegistry
 from app.strategies.trend_pullback import TrendPullbackStrategy
 from app.telegram.authorization import TelegramAuthorization
+from app.telegram.branding import TelegramBrandingService
+from app.telegram.delivery import NotificationDeliveryManager
+from app.telegram.formatter import TelegramMessageFormatter
+from app.telegram.lifecycle_notifier import TradeLifecycleNotifier
 from app.telegram.notifications import (
     HttpTelegramSender,
     SignalNotificationService,
 )
+from app.telegram.reports import NotificationScheduler
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +94,8 @@ class MarketDataProcess:
         metrics: TradingMetrics | None = None,
         signal_worker: SignalGenerationWorker | None = None,
         calendar_sync: CalendarSyncManager | None = None,
+        lifecycle_notifier: TradeLifecycleNotifier | None = None,
+        notification_scheduler: NotificationScheduler | None = None,
     ) -> None:
         if lookback_candles < 2:
             raise ValueError("lookback_candles must be at least 2")
@@ -101,7 +108,10 @@ class MarketDataProcess:
         self._metrics = metrics
         self._signal_worker = signal_worker
         self._calendar_sync = calendar_sync
+        self._lifecycle_notifier = lifecycle_notifier
+        self._notification_scheduler = notification_scheduler
         self._last_calendar_sync: datetime | None = None
+        self._last_lifecycle_check: datetime | None = None
         self._scheduler = MarketDataScheduler(
             {
                 "M15": lambda: self._run_timeframe("M15"),
@@ -109,7 +119,42 @@ class MarketDataProcess:
             },
             alerts=alerts,
             poll_seconds=poll_seconds,
+            on_tick=self._on_scheduler_tick,
         )
+
+    def _on_scheduler_tick(self, now: datetime) -> None:
+        """Poll live market ticks every 30s for real-time TRADE_LIVE notifications."""
+        if self._lifecycle_notifier is None:
+            return
+        if (
+            self._last_lifecycle_check is not None
+            and (now - self._last_lifecycle_check).total_seconds() < 30
+        ):
+            return
+        self._last_lifecycle_check = now
+        try:
+            bid_val: Decimal | None = None
+            ask_val: Decimal | None = None
+            try:
+                tick = self._gateway.get_tick(self._mapper.resolve("XAUUSD"))
+                bid_val = Decimal(str(tick.bid))
+                ask_val = Decimal(str(tick.ask))
+            except Exception:
+                pass
+            with session_scope(self._database_url) as session:
+                sent_lifecycle = self._lifecycle_notifier.process_pending(
+                    session,
+                    current_bid=bid_val,
+                    current_ask=ask_val,
+                    now=now,
+                )
+                if sent_lifecycle:
+                    logger.info(
+                        "dispatched %d live trade lifecycle Telegram notifications",
+                        sent_lifecycle,
+                    )
+        except Exception:
+            logger.exception("live lifecycle notification tick check failed")
 
     def _run_timeframe(self, timeframe: str) -> None:
         self.collect_timeframe(timeframe)
@@ -373,6 +418,35 @@ class MarketDataProcess:
                         logger.info("imported %d matched MT5 closed trades", imported)
                 except Exception:
                     logger.exception("MT5 performance synchronization failed")
+                if self._lifecycle_notifier is not None:
+                    try:
+                        bid_val: Decimal | None = None
+                        ask_val: Decimal | None = None
+                        try:
+                            tick = self._gateway.get_tick(self._mapper.resolve("XAUUSD"))
+                            bid_val = Decimal(str(tick.bid))
+                            ask_val = Decimal(str(tick.ask))
+                        except Exception:
+                            pass
+                        sent_lifecycle = self._lifecycle_notifier.process_pending(
+                            session,
+                            current_bid=bid_val,
+                            current_ask=ask_val,
+                            now=current,
+                        )
+                        if sent_lifecycle:
+                            logger.info("dispatched %d trade lifecycle Telegram notifications", sent_lifecycle)
+                    except Exception:
+                        logger.exception("trade lifecycle Telegram notification failed")
+                if self._notification_scheduler is not None:
+                    try:
+                        sent_reports = self._notification_scheduler.run_due_reports(
+                            session, now=current
+                        )
+                        if sent_reports:
+                            logger.info("dispatched %d scheduled Telegram reports", sent_reports)
+                    except Exception:
+                        logger.exception("scheduled Telegram report dispatch failed")
         return collected
 
     def run_forever(self, stop_event: Event) -> None:
@@ -425,12 +499,31 @@ def build_process(settings: Settings | None = None) -> MarketDataProcess:
         )
 
     notification_service: SignalNotificationService | None = None
+    lifecycle_notifier: TradeLifecycleNotifier | None = None
+    notification_scheduler: NotificationScheduler | None = None
     chat_ids = current.telegram_chat_ids or current.telegram_allowed_user_ids
     if current.telegram_bot_token is not None and chat_ids:
-        notification_service = SignalNotificationService(
-            HttpTelegramSender(current.telegram_bot_token),
-            TelegramAuthorization(set(chat_ids)),
+        sender = HttpTelegramSender(current.telegram_bot_token)
+        auth = TelegramAuthorization(set(chat_ids))
+        branding = TelegramBrandingService(logo_path=current.telegram_logo_path)
+        formatter = TelegramMessageFormatter(
+            timezone_name=current.telegram_timezone,
+            language=current.telegram_language,
         )
+        notification_service = SignalNotificationService(
+            sender,
+            auth,
+            formatter=formatter,
+            branding=branding,
+        )
+        delivery_manager = NotificationDeliveryManager(
+            sender,
+            auth,
+            branding=branding,
+            rate_limit_per_second=current.telegram_rate_limit_per_second,
+        )
+        lifecycle_notifier = TradeLifecycleNotifier(delivery_manager, chat_ids)
+        notification_scheduler = NotificationScheduler(delivery_manager, chat_ids)
 
     signal_worker = SignalGenerationWorker(
         strategy_engine,
@@ -453,6 +546,8 @@ def build_process(settings: Settings | None = None) -> MarketDataProcess:
         metrics=TradingMetrics(),
         signal_worker=signal_worker,
         calendar_sync=calendar_sync,
+        lifecycle_notifier=lifecycle_notifier,
+        notification_scheduler=notification_scheduler,
     )
 
 
