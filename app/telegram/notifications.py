@@ -1,11 +1,20 @@
-"""Telegram signal notification service."""
+"""Telegram signal and news notification services."""
 
+import json
 import logging
+import mimetypes
+import urllib.error
+import urllib.request
+import uuid
 from collections.abc import Callable
+from pathlib import Path
 from time import sleep
 from typing import Any, Protocol
 
 from app.telegram.authorization import TelegramAuthorization
+from app.telegram.branding import TelegramBrandingService
+from app.telegram.delivery import TelegramRateLimitError
+from app.telegram.formatter import TelegramMessageFormatter
 from app.telegram.types import SignalNotification
 
 logger = logging.getLogger(__name__)
@@ -23,7 +32,7 @@ class TelegramSender(Protocol):
 
 
 class HttpTelegramSender:
-    """Minimal Telegram sender using Telegram Bot HTTP API."""
+    """Telegram Bot HTTP API sender supporting HTML formatting, inline buttons, and photo branding."""
 
     def __init__(self, bot_token: Any) -> None:
         token_val = (
@@ -31,34 +40,142 @@ class HttpTelegramSender:
             if hasattr(bot_token, "get_secret_value")
             else str(bot_token)
         )
-        self._url = f"https://api.telegram.org/bot{token_val}/sendMessage"
+        self._base_url = f"https://api.telegram.org/bot{token_val}"
+        self._url = f"{self._base_url}/sendMessage"
+        self._photo_url = f"{self._base_url}/sendPhoto"
 
-    def send_message(self, chat_id: int, text: str, buttons: tuple[str, ...]) -> None:
-        import json
-        import urllib.request
-
+    @staticmethod
+    def _build_reply_markup(buttons: tuple[str, ...]) -> dict[str, Any] | None:
+        if not buttons:
+            return None
         keyboard = [
             [{"text": b.split(":")[-1].replace("_", " ").title(), "callback_data": b}]
             for b in buttons
         ]
-        payload = {
+        return {"inline_keyboard": keyboard}
+
+    @staticmethod
+    def _build_reply_parameters(
+        chat_id: int, reply_to_message_id: int | None
+    ) -> dict[str, Any] | None:
+        if reply_to_message_id is None:
+            return None
+        return {
+            "message_id": reply_to_message_id,
+            "chat_id": chat_id,
+            "allow_sending_without_reply": False,
+        }
+
+    @staticmethod
+    def _execute_request(req: urllib.request.Request) -> int | None:
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                raw = resp.read()
+                if resp.status >= 400:
+                    raise RuntimeError(f"telegram api error: status {resp.status}")
+                if raw:
+                    parsed = json.loads(raw.decode("utf-8"))
+                    msg_id = parsed.get("result", {}).get("message_id")
+                    if msg_id is not None:
+                        return int(msg_id)
+                return None
+        except urllib.error.HTTPError as exc:
+            body_bytes = exc.read()
+            body_text = body_bytes.decode("utf-8", errors="replace") if body_bytes else ""
+            if exc.code == 429:
+                retry_after = 1.0
+                try:
+                    parsed = json.loads(body_text)
+                    retry_after = float(parsed.get("parameters", {}).get("retry_after", 1.0))
+                except Exception:
+                    pass
+                raise TelegramRateLimitError(retry_after, f"telegram 429: {body_text}") from exc
+            raise RuntimeError(f"telegram api error {exc.code}: {body_text}") from exc
+
+    def send_message(
+        self,
+        chat_id: int,
+        text: str,
+        buttons: tuple[str, ...] = (),
+        *,
+        reply_to_message_id: int | None = None,
+    ) -> int | None:
+        payload: dict[str, Any] = {
             "chat_id": chat_id,
             "text": text,
-            "reply_markup": {"inline_keyboard": keyboard},
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
         }
+        markup = self._build_reply_markup(buttons)
+        if markup is not None:
+            payload["reply_markup"] = markup
+        reply_params = self._build_reply_parameters(chat_id, reply_to_message_id)
+        if reply_params is not None:
+            payload["reply_parameters"] = reply_params
         data = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(
             self._url,
             data=data,
             headers={"Content-Type": "application/json"},
         )
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            if resp.status >= 400:
-                raise RuntimeError(f"telegram api error: status {resp.status}")
+        return self._execute_request(req)
+
+    def send_photo(
+        self,
+        chat_id: int,
+        photo_path: Path,
+        caption: str,
+        buttons: tuple[str, ...] = (),
+        *,
+        reply_to_message_id: int | None = None,
+    ) -> int | None:
+        """Send an image file with an HTML caption using multipart/form-data."""
+        boundary = f"----AntigravityBoundary{uuid.uuid4().hex}"
+        mime_type = mimetypes.guess_type(photo_path.name)[0] or "image/png"
+        fields: dict[str, str] = {
+            "chat_id": str(chat_id),
+            "caption": caption,
+            "parse_mode": "HTML",
+        }
+        markup = self._build_reply_markup(buttons)
+        if markup is not None:
+            fields["reply_markup"] = json.dumps(markup)
+        reply_params = self._build_reply_parameters(chat_id, reply_to_message_id)
+        if reply_params is not None:
+            fields["reply_parameters"] = json.dumps(reply_params)
+
+        parts: list[bytes] = []
+        for name, value in fields.items():
+            parts.append(
+                (
+                    f"--{boundary}\r\n"
+                    f'Content-Disposition: form-data; name="{name}"\r\n\r\n'
+                    f"{value}\r\n"
+                ).encode("utf-8")
+            )
+        photo_bytes = photo_path.read_bytes()
+        parts.append(
+            (
+                f"--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="photo"; filename="{photo_path.name}"\r\n'
+                f"Content-Type: {mime_type}\r\n\r\n"
+            ).encode("utf-8")
+            + photo_bytes
+            + b"\r\n"
+        )
+        parts.append(f"--{boundary}--\r\n".encode("utf-8"))
+        body = b"".join(parts)
+
+        req = urllib.request.Request(
+            self._photo_url,
+            data=body,
+            headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+        )
+        return self._execute_request(req)
 
 
 class SignalNotificationService:
-    """Format and send a signal without changing its lifecycle."""
+    """Format and send a signal with HTML branding without changing its lifecycle."""
 
     def __init__(
         self,
@@ -68,6 +185,8 @@ class SignalNotificationService:
         retries: int = 2,
         retry_delay_seconds: float = 0.5,
         sleeper: Callable[[float], None] = sleep,
+        formatter: TelegramMessageFormatter | None = None,
+        branding: TelegramBrandingService | None = None,
     ) -> None:
         if retries < 0:
             raise ValueError("retries must not be negative")
@@ -78,69 +197,65 @@ class SignalNotificationService:
         self._retries = retries
         self._retry_delay_seconds = retry_delay_seconds
         self._sleeper = sleeper
+        self._formatter = formatter or TelegramMessageFormatter()
+        self._branding = branding or TelegramBrandingService()
 
-    def send_signal(self, chat_id: int, signal: SignalNotification) -> None:
-        """Send a complete signal to an authorized user with bounded retries."""
+    def send_signal(
+        self,
+        chat_id: int,
+        signal: SignalNotification,
+        *,
+        session: Any | None = None,
+    ) -> int | None:
+        """Send a complete signal to an authorized user with bounded retries and persist message_id."""
         self._authorization.require_authorized(chat_id)
-        if signal.strategy_name:
-            reasons_block = "\n".join(f"- {r}" for r in signal.reasons) if signal.reasons else f"- {signal.market_context}"
-            conf_str = f"{signal.confidence_score}/100" if signal.confidence_score is not None else "N/A"
-            regime_str = signal.market_regime.replace("_", " ") if signal.market_regime else signal.market_context
-            text = (
-                f"{signal.symbol} - {signal.direction}\n\n"
-                f"Strategy: {signal.strategy_name.replace('_', ' ')}\n"
-                f"Timeframe: {signal.timeframe}\n"
-                f"Market Regime: {regime_str}\n\n"
-                f"Entry: {signal.entry_max if signal.direction == 'BUY' else signal.entry_min}\n"
-                f"Stop Loss: {signal.stop_loss}\n"
-                f"Trading Session: {signal.trading_session or 'N/A'}\n\n"
-                f"Take Profit Targets:\n"
-                f"TP1: {signal.take_profit_1 or signal.take_profit} (1:{signal.rr_1 or signal.risk_reward})\n"
-                f"TP2: {signal.take_profit_2 or signal.take_profit} (1:{signal.rr_2 or signal.risk_reward})\n"
-                + (
-                    f"TP3: {signal.take_profit_3} (1:{signal.rr_3})\n\n"
-                    if signal.take_profit_3 is not None
-                    else "\n"
-                )
-                + (
-                    "Trade Management:\n"
-                    + "\n".join(f"- {note}" for note in signal.trade_management_notes)
-                    + "\n\n"
-                    if signal.trade_management_notes
-                    else ""
-                )
-                + f"Risk/Reward: 1:{signal.risk_reward}\n"
-                f"Confluence Score: {conf_str}\n\n"
-                f"Reasons:\n{reasons_block}\n\n"
-                f"Risk Validation:\n{signal.risk_validation}\n"
-                f"AI Context: {signal.ai_consensus}\n"
-                f"ID: {signal.signal_id}"
+        text = self._formatter.format_new_signal(signal)
+        buttons: tuple[str, ...] = ()
+
+        if session is not None:
+            from app.telegram.delivery import NotificationDeliveryManager, NotificationTask
+
+            manager = NotificationDeliveryManager(
+                self._sender,
+                self._authorization,
+                branding=self._branding,
+                retries=self._retries,
+                retry_delay_seconds=self._retry_delay_seconds,
+                sleeper=self._sleeper,
             )
-        else:
-            text = (
-                f"Signal {signal.signal_id}\n"
-                f"{signal.symbol} {signal.direction} {signal.timeframe}\n"
-                f"Entry: {signal.entry_min} - {signal.entry_max}\n"
-                f"SL: {signal.stop_loss} | TP: {signal.take_profit}\n"
-                f"RR: {signal.risk_reward}\n"
-                f"Context: {signal.market_context}\n"
-                f"AI consensus: {signal.ai_consensus}\n"
-                f"Risk: {signal.risk_validation}\n"
-                f"Generated: {signal.generated_at.isoformat()}\n"
-                f"Expires: {signal.expires_at.isoformat()}"
+            status = manager.deliver(
+                session,
+                NotificationTask(
+                    event_key=f"new-signal:{signal.signal_id}:{chat_id}",
+                    event_type="NEW_SIGNAL",
+                    chat_id=chat_id,
+                    html_text=text,
+                    buttons=buttons,
+                    signal_id=signal.signal_id,
+                    include_logo=True,
+                ),
             )
-        buttons = (
-            f"signal:{signal.signal_id}:accept",
-            f"signal:{signal.signal_id}:reject",
-            f"signal:{signal.signal_id}:confirm_execution",
-            f"signal:{signal.signal_id}:report_closed",
-        )
+            if status == "FAILED":
+                raise TelegramDeliveryError(
+                    f"failed to deliver signal {signal.signal_id} to chat {chat_id}"
+                )
+            return manager.get_original_signal_message_id(session, signal.id if hasattr(signal, "id") else signal.signal_id, chat_id)
 
         last_error: Exception | None = None
         for attempt in range(1, self._retries + 2):
             try:
-                self._sender.send_message(chat_id, text, buttons)
-                return
+                msg_id = self._branding.send_branded_message(
+                    self._sender,
+                    chat_id,
+                    text,
+                    buttons,
+                    include_logo=True,
+                )
+                return msg_id if isinstance(msg_id, int) else None
+            except TelegramRateLimitError as exc:
+                last_error = exc
+                if attempt <= self._retries:
+                    self._sleeper(max(exc.retry_after_seconds, self._retry_delay_seconds))
             except Exception as exc:
                 last_error = exc
                 if attempt <= self._retries:
@@ -203,16 +318,16 @@ class NewsNotificationService:
         impact_icon = "🔴 HIGH" if "HIGH" in impact.upper() else ("🟠 MEDIUM" if "MED" in impact.upper() else "🟡 LOW")
         status_icon = "⛔ BLOCKED" if "BLOCK" in trading_status.upper() else "⚠️ RESTRICTED"
         text = (
-            "🚨 XAU/USD ECONOMIC NEWS ALERT\n\n"
-            f"Event: {event_title}\n"
+            "🚨 <b>XAU/USD ECONOMIC NEWS ALERT</b>\n\n"
+            f"Event: <b>{event_title}</b>\n"
             f"Currency: {currency}\n"
             f"Impact: {impact_icon}\n\n"
             f"Previous: {previous or 'N/A'}\n"
             f"Forecast: {forecast or 'N/A'}\n"
             f"Actual: {actual or 'Pending ⏳'}\n\n"
-            f"Gold Fundamental Bias: {fundamental_bias}\n"
+            f"Gold Fundamental Bias: <b>{fundamental_bias}</b>\n"
             f"News Risk: {news_risk}\n\n"
-            f"Trading Status: {status_icon}\n\n"
+            f"Trading Status: <b>{status_icon}</b>\n\n"
             f"Reason: {reason}\n\n"
             f"Next Review: {next_review}"
         )
@@ -234,17 +349,17 @@ class NewsNotificationService:
         """Notify that market stabilization checks have passed and trading is resumed."""
         self._authorization.require_authorized(chat_id)
         text = (
-            "✅ XAU/USD TRADING RESUMED\n\n"
-            f"Event Passed: {event_title}\n"
+            "✅ <b>XAU/USD TRADING RESUMED</b>\n\n"
+            f"Event Passed: <b>{event_title}</b>\n"
             + (
                 f"Actual: {actual} (Forecast: {forecast or 'N/A'}, Previous: {previous or 'N/A'})\n"
                 if actual
                 else ""
             )
             + f"Macro Impact: {macro_impact}\n\n"
-            f"Gold Fundamental Bias: {fundamental_bias}\n"
+            f"Gold Fundamental Bias: <b>{fundamental_bias}</b>\n"
             f"Market Volatility: {volatility_status} (Spread: {spread})\n"
-            "Trading Status: 🟢 ACTIVE\n\n"
+            "Trading Status: 🟢 <b>ACTIVE</b>\n\n"
             "Technical scanning resumed on M15 / H1."
         )
         self._send_raw(chat_id, text)
@@ -263,9 +378,9 @@ class NewsNotificationService:
         self._authorization.require_authorized(chat_id)
         icon = "🟢" if "BULLISH" in new_bias else ("🔴" if "BEARISH" in new_bias else "⚪")
         text = (
-            f"📊 XAU/USD FUNDAMENTAL BIAS UPDATE\n\n"
-            f"Shift: {old_bias} ➔ {icon} {new_bias}\n"
-            f"Macro Sentiment Score: {net_score:+d}/100\n"
+            f"📊 <b>XAU/USD FUNDAMENTAL BIAS UPDATE</b>\n\n"
+            f"Shift: {old_bias} ➔ {icon} <b>{new_bias}</b>\n"
+            f"Macro Sentiment Score: <b>{net_score:+d}/100</b>\n"
             f"Trigger Event: {trigger_event}\n\n"
             f"Analysis: {reason}"
         )
@@ -282,4 +397,3 @@ class NewsNotificationService:
                 if attempt <= self._retries:
                     self._sleeper(self._retry_delay_seconds)
         logger.error("Failed to send news notification to %s: %s", chat_id, last_error)
-
