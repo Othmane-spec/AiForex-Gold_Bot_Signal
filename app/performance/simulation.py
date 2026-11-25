@@ -16,9 +16,29 @@ from app.performance.outcome_engine import OutcomeCandle, OutcomeSignal, evaluat
 def evaluate_expired_signals(session: Session, *, now: datetime | None = None) -> int:
     """Persist simulations for all validated signals that have complete price levels."""
     current = (now or datetime.now(UTC)).astimezone(UTC)
+
+    # Purge any historical simulated trades belonging to rejected signals
+    rejected_sim_trade_ids = session.scalars(
+        select(PerformanceTrade.id)
+        .join(Signal, Signal.id == PerformanceTrade.signal_id)
+        .where(
+            Signal.status == "REJECTED",
+            PerformanceTrade.source == "SIMULATED",
+        )
+    ).all()
+    if rejected_sim_trade_ids:
+        session.execute(
+            delete(TradeExit).where(TradeExit.performance_trade_id.in_(rejected_sim_trade_ids))
+        )
+        session.execute(
+            delete(PerformanceTrade).where(PerformanceTrade.id.in_(rejected_sim_trade_ids))
+        )
+        session.flush()
+
     signals = session.scalars(
         select(Signal).where(
             Signal.stop_loss.is_not(None),
+            Signal.status != "REJECTED",
         ).order_by(Signal.generated_at.asc())
     ).all()
     created = 0
