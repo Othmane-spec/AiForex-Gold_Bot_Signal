@@ -46,6 +46,7 @@ class OpenAICompatibleProvider:
         client_kwargs: dict[str, Any] = {
             "api_key": self._api_key.get_secret_value(),
             "timeout": self._timeout_seconds,
+            "max_retries": 0,
         }
         if self._base_url:
             client_kwargs["base_url"] = self._base_url
