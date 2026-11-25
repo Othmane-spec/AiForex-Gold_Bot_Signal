@@ -21,6 +21,8 @@ from app.database.models.entities import (
     NewsImpactAnalysis,
     NewsSignalCorrelation,
     NewsTradingRestriction,
+    NotificationDelivery,
+    NotificationPreference,
     PerformanceTrade,
     RiskAssessment,
     Signal,
@@ -40,6 +42,16 @@ from app.learning.tp_optimizer import TakeProfitOptimizer
 from app.learning.tp_sl_backtester import TpSlBacktestEngine
 from app.logging_config import get_recent_logs
 from app.performance.metrics import MetricTrade, calculate_metrics
+from app.telegram.authorization import TelegramAuthorization
+from app.telegram.branding import TelegramBrandingService
+from app.telegram.delivery import (
+    NotificationDeliveryManager,
+    NotificationPreferenceRepository,
+    NotificationTask,
+)
+from app.telegram.formatter import TelegramMessageFormatter
+from app.telegram.notifications import HttpTelegramSender
+from app.telegram.reports import DailyReportService, WeeklyReportService
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
 
@@ -526,6 +538,7 @@ def get_performance(
         query = (
             select(PerformanceTrade, Signal)
             .join(Signal, Signal.id == PerformanceTrade.signal_id)
+            .where(Signal.status != "REJECTED")
         )
         if source != "ALL":
             query = query.where(PerformanceTrade.source == source)
@@ -703,6 +716,7 @@ def list_performance_trades(
         query = (
             select(PerformanceTrade, Signal)
             .join(Signal, Signal.id == PerformanceTrade.signal_id)
+            .where(Signal.status != "REJECTED")
             .order_by(PerformanceTrade.closed_at.desc().nullslast())
             .limit(limit)
         )
@@ -789,10 +803,12 @@ def performance_breakdown(
 
     session = _dashboard_session()
     try:
-        query = select(PerformanceTrade, Signal)
+        query = select(PerformanceTrade, Signal).join(
+            Signal, Signal.id == PerformanceTrade.signal_id
+        ).where(Signal.status != "REJECTED")
         if source != "ALL":
             query = query.where(PerformanceTrade.source == source)
-        rows = session.execute(query.join(Signal, Signal.id == PerformanceTrade.signal_id)).all()
+        rows = session.execute(query).all()
         grouped: dict[str, list[MetricTrade]] = {}
         for trade, signal in rows:
             key = signal.strategy_name if target_by == "strategy" else signal.trading_session
@@ -838,7 +854,7 @@ def get_loss_analysis() -> list[DashboardLossReport]:
             select(PerformanceTrade, Signal, Symbol)
             .join(Signal, Signal.id == PerformanceTrade.signal_id)
             .join(Symbol, Signal.symbol_id == Symbol.id)
-            .where(PerformanceTrade.outcome == "LOSS")
+            .where(PerformanceTrade.outcome == "LOSS", Signal.status != "REJECTED")
             .order_by(PerformanceTrade.opened_at.desc())
         )
         losing_trades = session.execute(query).all()
@@ -1038,7 +1054,7 @@ def get_backtest_scenarios() -> list[DashboardTpSlScenario]:
             select(PerformanceTrade, Signal, Symbol)
             .join(Signal, Signal.id == PerformanceTrade.signal_id)
             .join(Symbol, Signal.symbol_id == Symbol.id)
-            .where(Symbol.canonical_name == "XAUUSD", PerformanceTrade.status == "CLOSED")
+            .where(Symbol.canonical_name == "XAUUSD", PerformanceTrade.status == "CLOSED", Signal.status != "REJECTED")
         )
         trades = session.execute(query).all()
         trades_data = []
@@ -1468,6 +1484,300 @@ def get_news_correlations(
             )
             for c in records
         ]
+    finally:
+        session.close()
+
+
+# ---------------------------------------------------------------------------
+# Telegram Notification Settings, Previews & Delivery History
+# ---------------------------------------------------------------------------
+
+
+class NotificationSettingsResponse(BaseModel):
+    """Telegram notification preferences and live connection status."""
+
+    enable_new_signal: bool
+    enable_trade_live: bool
+    enable_trade_progress: bool
+    enable_trade_completed: bool
+    enable_daily_report: bool
+    enable_weekly_report: bool
+    daily_report_time: str
+    weekly_report_day: str
+    weekly_report_time: str
+    timezone: str
+    language: str
+    logo_path: str | None
+    brand_name: str
+    telegram_configured: bool
+    chat_ids_count: int
+    logo_available: bool
+
+
+class NotificationSettingsUpdate(BaseModel):
+    """Mutable Telegram notification preferences."""
+
+    enable_new_signal: bool | None = None
+    enable_trade_live: bool | None = None
+    enable_trade_progress: bool | None = None
+    enable_trade_completed: bool | None = None
+    enable_daily_report: bool | None = None
+    enable_weekly_report: bool | None = None
+    daily_report_time: str | None = None
+    weekly_report_day: str | None = None
+    weekly_report_time: str | None = None
+    timezone: str | None = None
+    language: str | None = None
+    logo_path: str | None = None
+    brand_name: str | None = None
+
+
+class NotificationTestResponse(BaseModel):
+    """Outcome of a dashboard-triggered test notification."""
+
+    sent: int
+    failed: int
+    preview_html: str
+
+
+class NotificationReportPreviewResponse(BaseModel):
+    """Rendered daily or weekly report preview alongside structured metrics."""
+
+    kind: str
+    html: str
+    metrics: dict[str, Any]
+
+
+class NotificationDeliveryItem(BaseModel):
+    """One recorded Telegram delivery attempt."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    event_key: str
+    event_type: str
+    signal_id: UUID | None
+    chat_id: str
+    status: str
+    attempts: int
+    last_error: str | None
+    payload_preview: str | None
+    sent_at: datetime | None
+    created_at: datetime
+
+
+class NotificationHistoryResponse(BaseModel):
+    """Delivery audit history and failure counters."""
+
+    items: list[NotificationDeliveryItem]
+    total: int
+    failed_count: int
+
+
+def _build_settings_response(pref: NotificationPreference) -> NotificationSettingsResponse:
+    settings = get_settings()
+    chat_ids = settings.telegram_chat_ids or settings.telegram_allowed_user_ids
+    logo_candidate = pref.logo_path or settings.telegram_logo_path
+    branding = TelegramBrandingService(logo_path=logo_candidate, brand_name=pref.brand_name)
+    return NotificationSettingsResponse(
+        enable_new_signal=pref.enable_new_signal,
+        enable_trade_live=pref.enable_trade_live,
+        enable_trade_progress=pref.enable_trade_progress,
+        enable_trade_completed=pref.enable_trade_completed,
+        enable_daily_report=pref.enable_daily_report,
+        enable_weekly_report=pref.enable_weekly_report,
+        daily_report_time=pref.daily_report_time,
+        weekly_report_day=pref.weekly_report_day,
+        weekly_report_time=pref.weekly_report_time,
+        timezone=pref.timezone,
+        language=pref.language,
+        logo_path=pref.logo_path,
+        brand_name=pref.brand_name,
+        telegram_configured=bool(settings.telegram_bot_token is not None and chat_ids),
+        chat_ids_count=len(chat_ids),
+        logo_available=branding.logo_available,
+    )
+
+
+@router.get(
+    "/notifications/settings",
+    response_model=NotificationSettingsResponse,
+    dependencies=[Depends(_require_dashboard_token)],
+)
+def get_notification_settings() -> NotificationSettingsResponse:
+    """Return current Telegram notification preferences and connection status."""
+    session = _dashboard_session()
+    try:
+        pref = NotificationPreferenceRepository().get_or_create(session)
+        session.commit()
+        return _build_settings_response(pref)
+    finally:
+        session.close()
+
+
+@router.put(
+    "/notifications/settings",
+    response_model=NotificationSettingsResponse,
+    dependencies=[Depends(_require_dashboard_token)],
+)
+def update_notification_settings(
+    payload: NotificationSettingsUpdate,
+) -> NotificationSettingsResponse:
+    """Update Telegram notification preferences."""
+    session = _dashboard_session()
+    try:
+        pref = NotificationPreferenceRepository().get_or_create(session)
+        for field_name, value in payload.model_dump(exclude_unset=True).items():
+            setattr(pref, field_name, value)
+        pref.updated_at = datetime.now(UTC)
+        session.commit()
+        return _build_settings_response(pref)
+    finally:
+        session.close()
+
+
+@router.post(
+    "/notifications/test",
+    response_model=NotificationTestResponse,
+    dependencies=[Depends(_require_dashboard_token)],
+)
+def send_test_notification() -> NotificationTestResponse:
+    """Send a branded test notification to all configured Telegram chats."""
+    settings = get_settings()
+    chat_ids = settings.telegram_chat_ids or settings.telegram_allowed_user_ids
+    session = _dashboard_session()
+    try:
+        pref = NotificationPreferenceRepository().get_or_create(session)
+        now = datetime.now(UTC)
+        formatter = TelegramMessageFormatter(
+            timezone_name=pref.timezone, language=pref.language
+        )
+        html_text = formatter.format_test_notification(now, brand_name=pref.brand_name)
+
+        if settings.telegram_bot_token is None or not chat_ids:
+            session.commit()
+            return NotificationTestResponse(sent=0, failed=0, preview_html=html_text)
+
+        sender = HttpTelegramSender(settings.telegram_bot_token)
+        auth = TelegramAuthorization(set(chat_ids))
+        branding = TelegramBrandingService(
+            logo_path=pref.logo_path or settings.telegram_logo_path,
+            brand_name=pref.brand_name,
+        )
+        manager = NotificationDeliveryManager(sender, auth, branding=branding)
+        sent = 0
+        failed = 0
+        for chat_id in chat_ids:
+            res = manager.deliver(
+                session,
+                NotificationTask(
+                    event_key=f"test:{int(now.timestamp() * 1000)}:{chat_id}",
+                    event_type="TEST",
+                    chat_id=chat_id,
+                    html_text=html_text,
+                    include_logo=True,
+                ),
+                pref=pref,
+                now=now,
+            )
+            if res == "SENT":
+                sent += 1
+            elif res == "FAILED":
+                failed += 1
+        session.commit()
+        return NotificationTestResponse(sent=sent, failed=failed, preview_html=html_text)
+    finally:
+        session.close()
+
+
+@router.get(
+    "/notifications/reports/preview",
+    response_model=NotificationReportPreviewResponse,
+    dependencies=[Depends(_require_dashboard_token)],
+)
+def preview_notification_report(
+    kind: Annotated[str, Query(pattern="^(daily|weekly)$")] = "daily",
+) -> NotificationReportPreviewResponse:
+    """Render a live preview of the daily or weekly performance report from DB history."""
+    session = _dashboard_session()
+    try:
+        pref = NotificationPreferenceRepository().get_or_create(session)
+        formatter = TelegramMessageFormatter(
+            timezone_name=pref.timezone, language=pref.language
+        )
+        if kind == "weekly":
+            report = WeeklyReportService().build_report(
+                session, timezone_name=pref.timezone
+            )
+            html_text = formatter.format_weekly_report(report)
+            metrics_dict = {
+                "start_date": report.start_date.isoformat(),
+                "end_date": report.end_date.isoformat(),
+                "total_trades": report.total_trades,
+                "winning_trades": report.winning_trades,
+                "losing_trades": report.losing_trades,
+                "break_even_trades": report.break_even_trades,
+                "win_rate": str(report.win_rate),
+                "net_pips": str(report.net_pips),
+                "financial_pnl": str(report.financial_pnl),
+            }
+        else:
+            report_d = DailyReportService().build_report(
+                session, timezone_name=pref.timezone
+            )
+            html_text = formatter.format_daily_report(report_d)
+            metrics_dict = {
+                "report_date": report_d.report_date.isoformat(),
+                "total_trades": report_d.total_trades,
+                "winning_trades": report_d.winning_trades,
+                "losing_trades": report_d.losing_trades,
+                "break_even_trades": report_d.break_even_trades,
+                "win_rate": str(report_d.win_rate),
+                "net_pips": str(report_d.net_pips),
+                "financial_pnl": str(report_d.financial_pnl),
+            }
+        session.commit()
+        return NotificationReportPreviewResponse(
+            kind=kind, html=html_text, metrics=metrics_dict
+        )
+    finally:
+        session.close()
+
+
+@router.get(
+    "/notifications/history",
+    response_model=NotificationHistoryResponse,
+    dependencies=[Depends(_require_dashboard_token)],
+)
+def get_notification_history(
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    status_filter: Annotated[str | None, Query(alias="status")] = None,
+) -> NotificationHistoryResponse:
+    """Return recent Telegram delivery audit records and failed count."""
+    session = _dashboard_session()
+    try:
+        query = select(NotificationDelivery)
+        if status_filter:
+            query = query.where(NotificationDelivery.status == status_filter.upper())
+        items = session.scalars(
+            query.order_by(NotificationDelivery.created_at.desc()).limit(limit)
+        ).all()
+        total = int(
+            session.scalar(select(func.count(NotificationDelivery.id))) or 0
+        )
+        failed_count = int(
+            session.scalar(
+                select(func.count(NotificationDelivery.id)).where(
+                    NotificationDelivery.status == "FAILED"
+                )
+            )
+            or 0
+        )
+        return NotificationHistoryResponse(
+            items=[NotificationDeliveryItem.model_validate(item) for item in items],
+            total=total,
+            failed_count=failed_count,
+        )
     finally:
         session.close()
 
