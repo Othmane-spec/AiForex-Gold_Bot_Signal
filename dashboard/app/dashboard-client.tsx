@@ -1,47 +1,42 @@
 "use client";
 
-import React from "react";
+import * as React from "react";
 import {
-  DashboardPerformance,
-  DashboardTrade,
-  DashboardLossReport,
-  DashboardPattern,
-  DashboardRecommendation,
-  DashboardTpSlScenario,
-  DashboardSignalPage,
   DashboardBreakdown,
-  DashboardTpAnalyticsSummary,
-  DashboardStrategyBenchmark,
-  DashboardSignalQualityReport,
+  DashboardLossReport,
   DashboardNewsSummary,
+  DashboardPattern,
+  DashboardPerformance,
+  DashboardRecommendation,
+  DashboardSignalPage,
+  DashboardSignalQualityReport,
+  DashboardStrategyBenchmark,
+  DashboardTpAnalyticsSummary,
+  DashboardTpSlScenario,
+  DashboardTrade,
 } from "@/lib/types";
-import { DashboardHeader } from "@/components/dashboard/header";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { PerformanceMetricsCards } from "@/components/dashboard/performance-metrics-cards";
-import { PerformanceCharts } from "@/components/dashboard/performance-charts";
-import { TradingHistoryTable } from "@/components/dashboard/trading-history-table";
+import { exportToCSV } from "@/lib/export-csv";
+import { DashboardStoreProvider, useDashboardStore } from "@/store/dashboard-store";
+import { DashboardSidebar } from "@/components/layout/sidebar";
+import { DashboardHeader } from "@/components/layout/header";
+import { AlertBanner } from "@/components/dashboard/overview/alert-banner";
+import { StatsCards } from "@/components/dashboard/overview/stats-cards";
+import { TradingPerformanceChart } from "@/components/dashboard/overview/trading-performance-chart";
+import { RecentTradesTable } from "@/components/dashboard/overview/recent-trades-table";
+import { LiveTradingView } from "@/components/dashboard/trading/live-trading-view";
+import { TradingSignalsView } from "@/components/dashboard/signals/trading-signals-view";
+import { AiConsensusView } from "@/components/dashboard/consensus/ai-consensus-view";
+import { PerformanceAnalyticsView } from "@/components/dashboard/analytics/performance-analytics-view";
+import { ReportsView } from "@/components/dashboard/reports/reports-view";
+import { SettingsView } from "@/components/dashboard/settings/settings-view";
 import { LossAnalyticsTable } from "@/components/dashboard/loss-analytics-table";
 import { LearningEngineDashboard } from "@/components/dashboard/learning-engine-dashboard";
-import { TpAnalyticsPanel } from "@/components/dashboard/tp-analytics-panel";
 import { StrategyBenchmarkPanel } from "@/components/dashboard/strategy-benchmark-panel";
-import { SignalQualityPanel } from "@/components/dashboard/signal-quality-panel";
-import { BotLogPanel } from "@/components/dashboard/bot-log-panel";
-import { LiveSignalsGrid } from "@/components/dashboard/live-signals-grid";
 import { EconomicNewsPanel } from "@/components/dashboard/economic-news-panel";
 import { NotificationsPanel } from "@/components/dashboard/notifications-panel";
-
-import {
-  BarChart3,
-  History,
-  Microscope,
-  BrainCircuit,
-  Radio,
-  Target,
-  Compass,
-  Sliders,
-  Newspaper,
-  Bell,
-} from "lucide-react";
+import { BotLogPanel } from "@/components/dashboard/bot-log-panel";
+import { TradeDetailSheet } from "@/components/dashboard/trade-detail-sheet";
+import { cn } from "@/lib/utils";
 
 interface DashboardClientPageProps {
   performance: DashboardPerformance;
@@ -59,131 +54,233 @@ interface DashboardClientPageProps {
   newsSummary: DashboardNewsSummary;
 }
 
-export function DashboardClientPage({
-  performance,
-  trades,
-  lossReports,
-  patterns,
-  recommendations,
-  backtestScenarios,
-  signals,
-  byStrategy,
-  bySession,
-  tpAnalytics,
-  strategyBenchmarks,
-  signalQuality,
-  newsSummary,
-}: DashboardClientPageProps) {
+function DashboardShell(props: DashboardClientPageProps) {
+  const {
+    activeSection,
+    layoutDensity,
+    showAlertBanner,
+    showStatsCards,
+    showChart,
+    showTable,
+    refreshIntervalSec,
+  } = useDashboardStore();
+
+  const [performance, setPerformance] = React.useState(props.performance);
+  const [trades, setTrades] = React.useState(props.trades);
+  const [signals, setSignals] = React.useState(props.signals);
+  const [newsSummary, setNewsSummary] = React.useState(props.newsSummary);
+  const [isRefreshing, setIsRefreshing] = React.useState(false);
+  const [lastUpdated, setLastUpdated] = React.useState<string>(() =>
+    new Date().toLocaleTimeString("en-GB", {
+      hour: "2-digit",
+      minute: "2-digit",
+    })
+  );
+  const [selectedTrade, setSelectedTrade] =
+    React.useState<DashboardTrade | null>(null);
+
+  const refreshLiveData = React.useCallback(async () => {
+    setIsRefreshing(true);
+    try {
+      const [perfRes, tradesRes, signalsRes, newsRes] = await Promise.all([
+        fetch("/api/dashboard/performance?days=30&source=ALL", {
+          cache: "no-store",
+        }),
+        fetch("/api/dashboard/performance/trades?limit=200&source=ALL", {
+          cache: "no-store",
+        }),
+        fetch("/api/dashboard/signals?limit=80&offset=0&deduplicate=true", {
+          cache: "no-store",
+        }),
+        fetch("/api/dashboard/news/summary", { cache: "no-store" }),
+      ]);
+
+      if (perfRes.ok) setPerformance(await perfRes.json());
+      if (tradesRes.ok) setTrades(await tradesRes.json());
+      if (signalsRes.ok) setSignals(await signalsRes.json());
+      if (newsRes.ok) setNewsSummary(await newsRes.json());
+
+      setLastUpdated(
+        new Date().toLocaleTimeString("en-GB", {
+          hour: "2-digit",
+          minute: "2-digit",
+        })
+      );
+    } catch {
+      // Keep existing state on transient refresh error
+    } finally {
+      setIsRefreshing(false);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    if (refreshIntervalSec <= 0) return;
+    const timer = setInterval(() => {
+      refreshLiveData();
+    }, refreshIntervalSec * 1000);
+    return () => clearInterval(timer);
+  }, [refreshIntervalSec, refreshLiveData]);
+
+  const openTradesCount = React.useMemo(
+    () => trades.filter((t) => t.status === "OPEN").length,
+    [trades]
+  );
+
+  const activeSignalsCount = React.useMemo(() => {
+    const now = Date.now();
+    return signals.items.filter(
+      (s) =>
+        (s.status === "SENT" || s.status === "ACCEPTED" || s.status === "EXECUTED") &&
+        new Date(s.expires_at).getTime() > now
+    ).length;
+  }, [signals.items]);
+
+  const handleExportCsv = React.useCallback(() => {
+    exportToCSV(trades, "printforex_xauusd_trades");
+  }, [trades]);
+
   return (
-    <div className="min-h-screen flex flex-col">
-      <DashboardHeader botStatus="online" />
+    <div className="flex h-svh w-full overflow-hidden bg-sidebar">
+      <DashboardSidebar
+        openTradesCount={openTradesCount}
+        activeSignalsCount={activeSignalsCount}
+      />
 
-      <main className="flex-1 container mx-auto px-4 py-5 max-w-[1360px]">
-        <Tabs defaultValue="overview" className="space-y-4">
-          <TabsList className="flex flex-wrap h-auto gap-1 p-1">
-            <TabsTrigger value="overview" className="gap-1.5">
-              <BarChart3 className="h-3.5 w-3.5" />
-              Vue d&apos;Ensemble
-            </TabsTrigger>
-            <TabsTrigger value="trades" className="gap-1.5">
-              <History className="h-3.5 w-3.5" />
-              Historique des Trades
-            </TabsTrigger>
-            <TabsTrigger value="tp-analytics" className="gap-1.5">
-              <Target className="h-3.5 w-3.5 text-blue-500" />
-              Take Profit Optimizer
-            </TabsTrigger>
-            <TabsTrigger value="forensic" className="gap-1.5">
-              <Microscope className="h-3.5 w-3.5" />
-              Forensic Loss Analytics
-            </TabsTrigger>
-            <TabsTrigger value="learning" className="gap-1.5">
-              <BrainCircuit className="h-3.5 w-3.5" />
-              Learning Engine
-            </TabsTrigger>
-            <TabsTrigger value="strategies" className="gap-1.5">
-              <Compass className="h-3.5 w-3.5 text-purple-500" />
-              Benchmark Stratégies
-            </TabsTrigger>
-            <TabsTrigger value="calibration" className="gap-1.5">
-              <Sliders className="h-3.5 w-3.5 text-emerald-500" />
-              Qualité des Signaux
-            </TabsTrigger>
-            <TabsTrigger value="news" className="gap-1.5">
-              <Newspaper className="h-3.5 w-3.5 text-amber-500" />
-              Actualités & Fondamentaux
-            </TabsTrigger>
-            <TabsTrigger value="signals" className="gap-1.5">
-              <Radio className="h-3.5 w-3.5" />
-              Signaux & Logs
-            </TabsTrigger>
-            <TabsTrigger value="notifications" className="gap-1.5">
-              <Bell className="h-3.5 w-3.5 text-amber-400" />
-              Notifications
-            </TabsTrigger>
-          </TabsList>
+      <div className="flex-1 h-svh overflow-hidden lg:p-2 min-w-0">
+        <div className="h-full w-full flex flex-col overflow-hidden bg-background lg:border lg:rounded-lg">
+          <DashboardHeader
+            lastUpdated={lastUpdated}
+            isRefreshing={isRefreshing}
+            onRefresh={refreshLiveData}
+            isTradingBlocked={newsSummary.is_trading_blocked}
+          />
 
-          {/* ───── Tab 1: Performance Overview ───── */}
-          <TabsContent value="overview" className="space-y-5">
-            <PerformanceMetricsCards performance={performance} />
-            <PerformanceCharts
-              performance={performance}
-              byStrategy={byStrategy}
-              bySession={bySession}
-            />
-          </TabsContent>
+          <main
+            className={cn(
+              "flex-1 overflow-y-auto table-scrollbar",
+              layoutDensity === "compact" && "p-3 sm:p-4 space-y-4",
+              layoutDensity === "default" && "p-4 sm:p-6 space-y-6",
+              layoutDensity === "comfortable" && "p-6 sm:p-8 space-y-8"
+            )}
+          >
+            {activeSection === "overview" && (
+              <>
+                {showAlertBanner && (
+                  <AlertBanner
+                    trades={trades}
+                    activeSignalsCount={activeSignalsCount}
+                    newsSummary={newsSummary}
+                    onExportCsv={handleExportCsv}
+                  />
+                )}
+                {showStatsCards && (
+                  <StatsCards trades={trades} performance={performance} />
+                )}
+                {showChart && <TradingPerformanceChart trades={trades} />}
+                {showTable && (
+                  <RecentTradesTable
+                    trades={trades}
+                    onSelectTrade={setSelectedTrade}
+                  />
+                )}
+              </>
+            )}
 
-          {/* ───── Tab 2: Trading History ───── */}
-          <TabsContent value="trades">
-            <TradingHistoryTable trades={trades} />
-          </TabsContent>
+            {activeSection === "live-trading" && (
+              <LiveTradingView
+                trades={trades}
+                signals={signals.items}
+                onSelectTrade={setSelectedTrade}
+              />
+            )}
 
-          {/* ───── Tab 3: Take Profit Optimizer ───── */}
-          <TabsContent value="tp-analytics">
-            <TpAnalyticsPanel analytics={tpAnalytics} />
-          </TabsContent>
+            {activeSection === "signals" && (
+              <TradingSignalsView
+                signals={signals.items}
+                trades={trades}
+                onSelectTrade={setSelectedTrade}
+              />
+            )}
 
-          {/* ───── Tab 4: Forensic Loss Analytics ───── */}
-          <TabsContent value="forensic">
-            <LossAnalyticsTable reports={lossReports} />
-          </TabsContent>
+            {activeSection === "trades" && (
+              <RecentTradesTable
+                trades={trades}
+                onSelectTrade={setSelectedTrade}
+                title="Complete XAUUSD Trade History"
+              />
+            )}
 
-          {/* ───── Tab 5: Learning Engine & Shadow Mode ───── */}
-          <TabsContent value="learning">
-            <LearningEngineDashboard
-              patterns={patterns}
-              recommendations={recommendations}
-              backtestScenarios={backtestScenarios}
-            />
-          </TabsContent>
+            {activeSection === "ai-consensus" && (
+              <AiConsensusView
+                signals={signals.items}
+                signalQuality={props.signalQuality}
+              />
+            )}
 
-          {/* ───── Tab 6: Strategy Benchmark & Regime Matrix ───── */}
-          <TabsContent value="strategies">
-            <StrategyBenchmarkPanel benchmarks={strategyBenchmarks} />
-          </TabsContent>
+            {activeSection === "performance" && (
+              <PerformanceAnalyticsView
+                trades={trades}
+                strategyBenchmarks={props.strategyBenchmarks}
+                tpAnalytics={props.tpAnalytics}
+              />
+            )}
 
-          {/* ───── Tab 7: Signal Quality & Confidence Calibration ───── */}
-          <TabsContent value="calibration">
-            <SignalQualityPanel report={signalQuality} />
-          </TabsContent>
+            {activeSection === "daily-reports" && (
+              <ReportsView period="daily" />
+            )}
 
-          {/* ───── Tab 8: Live Signals & Bot Logs ───── */}
-          <TabsContent value="signals" className="space-y-5">
-            <LiveSignalsGrid signals={signals.items} total={signals.total} />
-            <BotLogPanel />
-          </TabsContent>
+            {activeSection === "weekly-reports" && (
+              <ReportsView period="weekly" />
+            )}
 
-          {/* ───── Tab 9: Actualités & Fondamentaux XAU/USD ───── */}
-          <TabsContent value="news">
-            <EconomicNewsPanel summary={newsSummary} />
-          </TabsContent>
+            {activeSection === "risk-management" && (
+              <div className="space-y-6">
+                <LossAnalyticsTable reports={props.lossReports} />
+                <LearningEngineDashboard
+                  patterns={props.patterns}
+                  recommendations={props.recommendations}
+                  backtestScenarios={props.backtestScenarios}
+                />
+              </div>
+            )}
 
-          {/* ───── Tab 10: Notifications Telegram ───── */}
-          <TabsContent value="notifications">
-            <NotificationsPanel />
-          </TabsContent>
-        </Tabs>
-      </main>
+            {activeSection === "ai-config" && (
+              <div className="space-y-6">
+                <LearningEngineDashboard
+                  patterns={props.patterns}
+                  recommendations={props.recommendations}
+                  backtestScenarios={props.backtestScenarios}
+                />
+                <StrategyBenchmarkPanel benchmarks={props.strategyBenchmarks} />
+              </div>
+            )}
+
+            {activeSection === "news" && (
+              <EconomicNewsPanel summary={newsSummary} />
+            )}
+
+            {activeSection === "notifications" && <NotificationsPanel />}
+
+            {activeSection === "monitoring" && <BotLogPanel />}
+
+            {activeSection === "settings" && <SettingsView />}
+          </main>
+        </div>
+      </div>
+
+      <TradeDetailSheet
+        trade={selectedTrade}
+        isOpen={selectedTrade !== null}
+        onClose={() => setSelectedTrade(null)}
+      />
     </div>
+  );
+}
+
+export function DashboardClientPage(props: DashboardClientPageProps) {
+  return (
+    <DashboardStoreProvider>
+      <DashboardShell {...props} />
+    </DashboardStoreProvider>
   );
 }
