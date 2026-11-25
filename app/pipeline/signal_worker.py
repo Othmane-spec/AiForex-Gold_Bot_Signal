@@ -180,6 +180,7 @@ class SignalGenerationWorker:
 
         # 4. AI Consensus Evaluation (if orchestrator is configured)
         if self._ai_orchestrator is not None:
+            strategy_decision = deterministic_result.strategy
             context = MarketContext(
                 symbol=request.symbol,
                 timeframe="M15",
@@ -189,6 +190,9 @@ class SignalGenerationWorker:
                     "swing_low": analysis.h1.swing_low,
                     "bos": analysis.h1.bos,
                     "choch": analysis.h1.choch,
+                    "support": analysis.h1.support,
+                    "resistance": analysis.h1.resistance,
+                    "liquidity_sweep": analysis.h1.liquidity_sweep,
                 },
                 m15_context={
                     "trend": analysis.m15.trend,
@@ -196,10 +200,35 @@ class SignalGenerationWorker:
                     "swing_low": analysis.m15.swing_low,
                     "bos": analysis.m15.bos,
                     "choch": analysis.m15.choch,
+                    "support": analysis.m15.support,
+                    "resistance": analysis.m15.resistance,
+                    "liquidity_sweep": analysis.m15.liquidity_sweep,
                 },
                 current_bid=request.bid,
                 current_ask=request.ask,
                 strategy_version="1.0.0",
+                deterministic_setup={
+                    "strategy": strategy_decision.strategy_name or request.strategy_name,
+                    "direction": strategy_decision.direction,
+                    "market_regime": strategy_decision.market_regime,
+                    "trading_session": strategy_decision.trading_session,
+                    "confluence_score": strategy_decision.confidence_score,
+                    "entry_zone": {
+                        "min": str(strategy_decision.entry_min),
+                        "max": str(strategy_decision.entry_max),
+                    },
+                    "stop_loss": str(strategy_decision.stop_loss),
+                    "take_profit": str(strategy_decision.take_profit),
+                    "risk_reward": str(strategy_decision.risk_reward),
+                    "m15_pullback": m15_pullback,
+                    "bullish_confirmation": bullish_conf,
+                    "bearish_confirmation": bearish_conf,
+                    "reasons": (
+                        list(strategy_decision.detailed_reasons)
+                        if strategy_decision.detailed_reasons
+                        else [strategy_decision.reason]
+                    ),
+                },
             )
             orchestration = self._ai_orchestrator.analyze(context)
             persisted = self._consensus_persistence.evaluate_and_persist(
@@ -214,7 +243,21 @@ class SignalGenerationWorker:
             )
             consensus_result = persisted.consensus
 
-            if consensus_result.decision != "CANDIDATE":
+            if consensus_result.is_provider_failure:
+                # Technical failure (network, timeout, invalid response) — not a
+                # deliberate AI rejection.  Apply deterministic-only fallback so
+                # that valid high-quality signals are never silently dropped because
+                # an AI provider is temporarily unreachable.
+                logger.warning(
+                    "AI consensus unavailable for %s — proceeding with deterministic "
+                    "signal (fallback mode): %s",
+                    request.symbol,
+                    consensus_result.reason,
+                )
+                # Continue to Telegram dispatch below (do NOT reject the signal).
+
+            elif consensus_result.decision != "CANDIDATE":
+                # Deliberate AI rejection (conflicting directions, NO_TRADE, etc.)
                 if signal is not None:
                     signal.status = "REJECTED"
                     session.flush()
@@ -266,7 +309,9 @@ class SignalGenerationWorker:
             )
             for chat_id in self._telegram_chat_ids:
                 try:
-                    self._notification_service.send_signal(chat_id, notification)
+                    self._notification_service.send_signal(
+                        chat_id, notification, session=session
+                    )
                     notifications_sent += 1
                 except Exception as exc:
                     logger.exception(
