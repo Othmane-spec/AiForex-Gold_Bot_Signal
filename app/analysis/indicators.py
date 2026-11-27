@@ -30,18 +30,21 @@ class IndicatorConfig:
         """Reject invalid or ambiguous production parameters."""
         if not self.version.strip():
             raise ValueError("indicator configuration version must not be empty")
-        if min(
-            self.ema_pullback,
-            self.ema_fast,
-            self.ema_slow,
-            self.rsi_period,
-            self.macd_fast,
-            self.macd_slow,
-            self.macd_signal,
-            self.atr_period,
-            self.adx_period,
-            self.bollinger_period,
-        ) <= 0:
+        if (
+            min(
+                self.ema_pullback,
+                self.ema_fast,
+                self.ema_slow,
+                self.rsi_period,
+                self.macd_fast,
+                self.macd_slow,
+                self.macd_signal,
+                self.atr_period,
+                self.adx_period,
+                self.bollinger_period,
+            )
+            <= 0
+        ):
             raise ValueError("indicator periods must be positive")
         if (
             self.ema_pullback >= self.ema_fast
@@ -100,9 +103,7 @@ def macd(
     if min(fast, slow, signal) <= 0 or fast >= slow:
         raise ValueError("MACD periods must be positive and fast must be below slow")
     macd_line = ema(close, fast) - ema(close, slow)
-    signal_line = macd_line.ewm(
-        span=signal, adjust=False, min_periods=signal
-    ).mean()
+    signal_line = macd_line.ewm(span=signal, adjust=False, min_periods=signal).mean()
     return pd.DataFrame(
         {
             "macd": macd_line,
@@ -136,12 +137,16 @@ def adx(data: pd.DataFrame, period: int = 14) -> pd.Series:
     positive_dm = up_move.where((up_move > down_move) & (up_move > 0), 0.0)
     negative_dm = down_move.where((down_move > up_move) & (down_move > 0), 0.0)
     true_range = atr(data, period)
-    positive_di = 100 * positive_dm.ewm(
-        alpha=1 / period, adjust=False, min_periods=period
-    ).mean() / true_range
-    negative_di = 100 * negative_dm.ewm(
-        alpha=1 / period, adjust=False, min_periods=period
-    ).mean() / true_range
+    positive_di = (
+        100
+        * positive_dm.ewm(alpha=1 / period, adjust=False, min_periods=period).mean()
+        / true_range
+    )
+    negative_di = (
+        100
+        * negative_dm.ewm(alpha=1 / period, adjust=False, min_periods=period).mean()
+        / true_range
+    )
     denominator = (positive_di + negative_di).replace(0, np.nan)
     directional_index = 100 * (positive_di - negative_di).abs() / denominator
     return directional_index.ewm(
@@ -178,15 +183,9 @@ def calculate_indicators(
     result[f"ema_{parameters.ema_pullback}"] = ema(
         result["close"], parameters.ema_pullback
     )
-    result[f"ema_{parameters.ema_fast}"] = ema(
-        result["close"], parameters.ema_fast
-    )
-    result[f"ema_{parameters.ema_slow}"] = ema(
-        result["close"], parameters.ema_slow
-    )
-    result[f"rsi_{parameters.rsi_period}"] = rsi(
-        result["close"], parameters.rsi_period
-    )
+    result[f"ema_{parameters.ema_fast}"] = ema(result["close"], parameters.ema_fast)
+    result[f"ema_{parameters.ema_slow}"] = ema(result["close"], parameters.ema_slow)
+    result[f"rsi_{parameters.rsi_period}"] = rsi(result["close"], parameters.rsi_period)
     result = result.join(
         macd(
             result["close"],
