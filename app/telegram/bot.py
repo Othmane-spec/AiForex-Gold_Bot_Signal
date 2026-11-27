@@ -97,9 +97,7 @@ def create_telegram_application(
             result = callback_handler.handle(query.from_user.id, query.data)
         except SignalLifecycleError as exc:
             logger.warning("Telegram lifecycle action rejected: %s", exc)
-            await query.answer(
-                f"Action rejected: {exc}", show_alert=True
-            )
+            await query.answer(f"Action rejected: {exc}", show_alert=True)
             return
         if result.accepted:
             if result.action == "report_closed" and result.signal_id is not None:
@@ -107,8 +105,7 @@ def create_telegram_application(
                 await query.answer("Closure details required.")
                 if query.message is not None:
                     await query.message.reply_text(
-                        "Send: exit_price pnl r_multiple label\n"
-                        "Example: 2010 50 2 WIN"
+                        "Send: exit_price pnl r_multiple label\nExample: 2010 50 2 WIN"
                     )
                 return
             await query.answer("Action recorded.")
@@ -136,8 +133,7 @@ def create_telegram_application(
         except (ValueError, SignalLifecycleError) as exc:
             logger.warning("Telegram close report rejected: %s", exc)
             await update.message.reply_text(
-                f"Closure rejected: {exc}. "
-                "Expected: exit_price pnl r_multiple label"
+                f"Closure rejected: {exc}. Expected: exit_price pnl r_multiple label"
             )
             return
         pending_closures.pop(user_id, None)
@@ -154,9 +150,7 @@ def create_telegram_application(
     application.add_handler(
         message_handler(filters.TEXT & ~filters.COMMAND, close_details)
     )
-    application.add_handler(
-        callback_query_handler(callback_query, pattern=r"^signal:")
-    )
+    application.add_handler(callback_query_handler(callback_query, pattern=r"^signal:"))
     application.add_error_handler(error_handler)
     return application
 
@@ -182,9 +176,7 @@ def run_telegram_polling(
     application.run_polling(allowed_updates=["message", "callback_query"])
 
 
-async def _authorize_update(
-    update: Any, authorization: TelegramAuthorization
-) -> bool:
+async def _authorize_update(update: Any, authorization: TelegramAuthorization) -> bool:
     """Reply explicitly when a command is sent by an unauthorized user."""
     user_id = await _authorized_user_id(update, authorization)
     return user_id is not None
@@ -202,7 +194,6 @@ async def _authorized_user_id(
         await update.message.reply_text("Unauthorized user.")
         return None
     return int(user.id)
-
 
 
 def _authorization_from_handler(
