@@ -35,6 +35,9 @@ class RiskContext:
     cooldown_active: bool = False
     volatility_valid: bool = True
     news_blackout: bool = False
+    commission_per_lot: Decimal = Decimal("0")
+    slippage: Decimal = Decimal("0")
+    include_spread_in_sizing: bool = False
 
 
 @dataclass(frozen=True, slots=True)
