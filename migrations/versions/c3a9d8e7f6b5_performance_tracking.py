@@ -22,7 +22,10 @@ def upgrade() -> None:
     op.add_column("signals", sa.Column("take_profit_3", sa.Numeric(24, 10)))
     op.add_column("signals", sa.Column("trading_session", sa.String(32)))
     op.add_column("signals", sa.Column("strategy_name", sa.String(64)))
-    op.add_column("signals", sa.Column("performance_metadata", _json(), nullable=False, server_default="{}"))
+    op.add_column(
+        "signals",
+        sa.Column("performance_metadata", _json(), nullable=False, server_default="{}"),
+    )
     op.create_table(
         "performance_trades",
         sa.Column("id", sa.Uuid(), nullable=False),
@@ -40,9 +43,13 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(["signal_id"], ["signals.id"]),
         sa.ForeignKeyConstraint(["execution_id"], ["user_executions.id"]),
         sa.PrimaryKeyConstraint("id"),
-        sa.UniqueConstraint("signal_id", "source", name="uq_performance_trade_signal_source"),
+        sa.UniqueConstraint(
+            "signal_id", "source", name="uq_performance_trade_signal_source"
+        ),
     )
-    op.create_index("ix_performance_trades_closed_at", "performance_trades", ["closed_at"])
+    op.create_index(
+        "ix_performance_trades_closed_at", "performance_trades", ["closed_at"]
+    )
     op.create_table(
         "trade_exits",
         sa.Column("id", sa.Uuid(), nullable=False),
@@ -55,7 +62,9 @@ def upgrade() -> None:
         sa.Column("source", sa.String(16), nullable=False),
         sa.ForeignKeyConstraint(["performance_trade_id"], ["performance_trades.id"]),
         sa.PrimaryKeyConstraint("id"),
-        sa.UniqueConstraint("performance_trade_id", "target", name="uq_trade_exits_target"),
+        sa.UniqueConstraint(
+            "performance_trade_id", "target", name="uq_trade_exits_target"
+        ),
     )
 
 
@@ -63,5 +72,12 @@ def downgrade() -> None:
     op.drop_table("trade_exits")
     op.drop_index("ix_performance_trades_closed_at", table_name="performance_trades")
     op.drop_table("performance_trades")
-    for column in ("performance_metadata", "strategy_name", "trading_session", "take_profit_3", "take_profit_2", "take_profit_1"):
+    for column in (
+        "performance_metadata",
+        "strategy_name",
+        "trading_session",
+        "take_profit_3",
+        "take_profit_2",
+        "take_profit_1",
+    ):
         op.drop_column("signals", column)
