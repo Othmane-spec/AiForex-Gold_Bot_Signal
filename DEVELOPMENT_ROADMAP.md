@@ -1,4 +1,9 @@
-# Development Roadmap
+# Development Roadmap — document historique
+
+> **Obsolète depuis le 26 novembre 2026.** Ce document décrit l'état initial du
+> projet et ne reflète plus l'implémentation actuelle. Pour le plan d'action
+> maintenu, consulter [`docs/PLAN_AMELIORATION_PROJET.md`](docs/PLAN_AMELIORATION_PROJET.md).
+> Les phases ci-dessous sont conservées uniquement comme historique.
 
 ## Status and source of truth
 
