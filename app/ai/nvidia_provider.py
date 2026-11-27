@@ -23,4 +23,3 @@ class NvidiaProvider(OpenAICompatibleProvider):
             base_url=base_url,
             timeout_seconds=timeout_seconds,
         )
-
