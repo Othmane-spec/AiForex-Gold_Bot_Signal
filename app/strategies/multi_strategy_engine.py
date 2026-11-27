@@ -1,8 +1,7 @@
-"""Strategy Engine: multi-strategy evaluation, regime matching, and candidate arbitration."""
+"""Strategy Engine: multi-strategy evaluation, regime matching, and arbitration."""
 
 import logging
 from decimal import Decimal
-from typing import Final
 
 from app.analysis.ta_engine import MarketAnalysis
 from app.strategies.base_strategy import Strategy, StrategyContext, StrategyDecision
@@ -15,7 +14,7 @@ logger = logging.getLogger(__name__)
 
 
 class MultiStrategyEngine:
-    """Orchestrate multi-strategy evaluation based on regime compatibility and confluence."""
+    """Orchestrate multi-strategy evaluation by regime compatibility and confluence."""
 
     name = "MULTI_STRATEGY"
     version = "1.0.0"
@@ -33,7 +32,7 @@ class MultiStrategyEngine:
         self._confluence = confluence_engine or ConfluenceEngine()
 
     def evaluate(self, context: StrategyContext) -> StrategyDecision:
-        """Strategy Protocol compliance: evaluate all strategies if market analysis is present."""
+        """Evaluate all strategies if market analysis is present."""
         if context.market_analysis is None:
             return StrategyDecision(
                 decision="NO_TRADE",
@@ -48,7 +47,7 @@ class MultiStrategyEngine:
         context: StrategyContext,
         analysis: MarketAnalysis,
     ) -> StrategyDecision:
-        """Evaluate all eligible strategies against the market analysis and select the best setup."""
+        """Evaluate all eligible strategies and select the best setup."""
         h1_regime = analysis.h1_regime.regime
         candidates: list[tuple[StrategyDecision, ConfluenceScore]] = []
 
@@ -105,7 +104,10 @@ class MultiStrategyEngine:
                 decision.reason,
             )
 
-            if decision.decision in {"BUY", "SELL"} and decision.risk_reward is not None:
+            if (
+                decision.decision in {"BUY", "SELL"}
+                and decision.risk_reward is not None
+            ):
                 # Score the candidate with the Confluence Engine
                 confluence = self._confluence.evaluate(
                     direction=decision.decision,
@@ -162,8 +164,9 @@ class MultiStrategyEngine:
             )
 
         # Merge confluence details into decision
+        grade = best_confluence.quality_grade
         combined_reasons = best_decision.detailed_reasons + (
-            f"Confluence Score: {best_confluence.total_score}/100 ({best_confluence.quality_grade})",
+            f"Confluence Score: {best_confluence.total_score}/100 ({grade})",
         )
 
         return StrategyDecision(
@@ -204,10 +207,15 @@ class MultiStrategyEngine:
 
         if strategy_name == "BREAKOUT_RETEST":
             # Breakouts can occur out of RANGING or during TREND continuation breaks
-            return h1_regime in {"RANGING", "BULLISH_TREND", "BEARISH_TREND", "LOW_VOLATILITY"}
+            return h1_regime in {
+                "RANGING",
+                "BULLISH_TREND",
+                "BEARISH_TREND",
+                "LOW_VOLATILITY",
+            }
 
         if strategy_name == "LIQUIDITY_SWEEP_MSS":
-            # Liquidity sweeps can occur in any market condition including high volatility
+            # Liquidity sweeps can occur in any market condition including volatility
             return True
 
         # Unknown strategies: allow in trending and ranging, block in uncertain
