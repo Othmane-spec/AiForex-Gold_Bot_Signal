@@ -40,7 +40,13 @@ def sync_closed_mt5_trades(
             else broker_trade.entry_price - broker_trade.exit_price
         )
         realized_r = price_move / risk if risk > 0 else Decimal("0")
-        label = "WIN" if broker_trade.pnl > 0 else "LOSS" if broker_trade.pnl < 0 else "BREAK_EVEN"
+        label = (
+            "WIN"
+            if broker_trade.pnl > 0
+            else "LOSS"
+            if broker_trade.pnl < 0
+            else "BREAK_EVEN"
+        )
         trade = session.scalar(
             select(PerformanceTrade).where(
                 PerformanceTrade.execution_id == execution.id,
@@ -93,12 +99,15 @@ def sync_closed_mt5_trades(
 
 
 def _already_imported(session: Session, trade: BrokerClosedTrade) -> bool:
-    return session.scalar(
-        select(PerformanceTrade.id).where(
-            PerformanceTrade.broker_ticket == trade.ticket,
-            PerformanceTrade.source == "ACTUAL",
+    return (
+        session.scalar(
+            select(PerformanceTrade.id).where(
+                PerformanceTrade.broker_ticket == trade.ticket,
+                PerformanceTrade.source == "ACTUAL",
+            )
         )
-    ) is not None
+        is not None
+    )
 
 
 def _match_execution(
