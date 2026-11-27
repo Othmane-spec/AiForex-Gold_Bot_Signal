@@ -29,7 +29,7 @@ class FallbackManager:
         primary: BaseAIProvider,
         primary_failed: bool,
     ) -> BaseAIProvider | None:
-        """Return an independent fallback only when explicitly enabled and configured."""
+        """Return an independent fallback only when explicitly enabled."""
         if not primary_failed:
             return primary
         if not self._enabled:
@@ -56,7 +56,7 @@ class FallbackManager:
         if candidate is None:
             return None
 
-        # Enforce that the exact same fallback provider/model cannot be assigned twice in one turn
+        # Enforce that the exact same fallback provider/model is not assigned twice
         candidate_key = f"{candidate.name}:{candidate.model}"
         if candidate_key in self._assigned_fallbacks:
             return None
