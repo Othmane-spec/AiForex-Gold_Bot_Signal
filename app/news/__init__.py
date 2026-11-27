@@ -29,6 +29,7 @@ __all__ = [
     "ForexFactoryCalendarProvider",
     "FundamentalAnalysisResult",
     "GoldBias",
+    "GoldFundamentalAnalyzer",
     "ImpactLevel",
     "NewsRiskAssessment",
     "NewsRiskConfig",
