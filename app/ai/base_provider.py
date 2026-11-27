@@ -13,4 +13,3 @@ class BaseAIProvider(Protocol):
 
     def analyze(self, prompt: str) -> AIResponseSchema:
         """Analyze a credential-free market prompt."""
-
