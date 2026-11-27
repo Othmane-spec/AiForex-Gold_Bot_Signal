@@ -68,21 +68,24 @@ class MarketDataRepository:
         engine = self._session.get_bind()
         if engine is not None and engine.dialect.name == "postgresql":
             from sqlalchemy.dialects.postgresql import insert as pg_insert
-            stmt = pg_insert(MarketCandle).values([
-                {
-                    "symbol_id": m.symbol_id,
-                    "timeframe": m.timeframe,
-                    "open_time": m.open_time,
-                    "open": m.open,
-                    "high": m.high,
-                    "low": m.low,
-                    "close": m.close,
-                    "tick_volume": m.tick_volume,
-                    "spread": m.spread,
-                    "is_complete": m.is_complete,
-                }
-                for m in models
-            ])
+
+            stmt = pg_insert(MarketCandle).values(
+                [
+                    {
+                        "symbol_id": m.symbol_id,
+                        "timeframe": m.timeframe,
+                        "open_time": m.open_time,
+                        "open": m.open,
+                        "high": m.high,
+                        "low": m.low,
+                        "close": m.close,
+                        "tick_volume": m.tick_volume,
+                        "spread": m.spread,
+                        "is_complete": m.is_complete,
+                    }
+                    for m in models
+                ]
+            )
             upsert_stmt = stmt.on_conflict_do_update(
                 constraint="uq_market_candles_symbol_id",
                 set_={
