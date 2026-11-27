@@ -1,7 +1,7 @@
 """Support, resistance, and consolidation zone detection without look-ahead bias."""
 
 from dataclasses import dataclass
-from decimal import Decimal
+
 import pandas as pd
 
 from app.analysis.market_structure import confirmed_swings
@@ -43,8 +43,12 @@ def detect_sr_zones(
         return ()
 
     swings = confirmed_swings(data)
-    high_points = swings.loc[swings["swing_high"], "confirmed_swing_high"].dropna().tolist()
-    low_points = swings.loc[swings["swing_low"], "confirmed_swing_low"].dropna().tolist()
+    high_points = (
+        swings.loc[swings["swing_high"], "confirmed_swing_high"].dropna().tolist()
+    )
+    low_points = (
+        swings.loc[swings["swing_low"], "confirmed_swing_low"].dropna().tolist()
+    )
 
     if not high_points and not low_points:
         return ()
@@ -137,7 +141,7 @@ def detect_consolidation_zone(
     lookback_bars: int = 20,
     max_atr_multiple: float = 2.5,
 ) -> ConsolidationZone | None:
-    """Detect if the market is currently in a consolidation/range zone over recent bars."""
+    """Detect if the market is in a consolidation/range zone over recent bars."""
     if len(data) < lookback_bars:
         return None
 
@@ -150,7 +154,7 @@ def detect_consolidation_zone(
     if avg_candle_range <= 0:
         return None
 
-    # In consolidation, total range is relatively compact compared to single bar volatility
+    # In consolidation, total range is compact compared to single bar volatility
     if span <= avg_candle_range * max_atr_multiple:
         midpoint = (highest + lowest) / 2.0
         return ConsolidationZone(
