@@ -1,4 +1,4 @@
-"""Broker-aware position sizing."""
+"""Broker-aware position sizing accounting for spread, commission, and slippage."""
 
 from decimal import ROUND_DOWN, Decimal
 
@@ -11,6 +11,10 @@ def calculate_position_size(
     entry_price: Decimal,
     stop_loss: Decimal,
     specification: SymbolSpecification,
+    *,
+    commission_per_lot: Decimal = Decimal("0"),
+    slippage: Decimal = Decimal("0"),
+    spread: Decimal = Decimal("0"),
 ) -> tuple[Decimal, Decimal]:
     """Return volume and monetary risk using broker tick specifications."""
     monetary_budget = account_equity * risk_per_trade
@@ -27,9 +31,9 @@ def calculate_position_size(
         raise ValueError("broker volume limits and step must be valid")
 
     effective_tick_value = specification.tick_value
-    # Safety guard: for gold CFD / metals (XAUUSD) where contract size is 100 oz and tick size is 0.01 USD,
-    # the tick value per 1.0 standard lot is contract_size * tick_size (1.00 USD).
-    # Some MT5 brokers report trade_tick_value scaled for 0.1 lot (0.1 USD) or 1 point.
+    # Safety guard: for gold CFD / metals (XAUUSD) where contract size is 100 oz
+    # and tick size is 0.01 USD, the tick value per 1.0 standard lot is
+    # contract_size * tick_size (1.00 USD).
     if (
         specification.symbol.upper().startswith("XAU")
         and specification.contract_size > Decimal("0")
@@ -39,15 +43,19 @@ def calculate_position_size(
         if effective_tick_value < standard_lot_tick_value:
             effective_tick_value = standard_lot_tick_value
 
+    effective_distance = (
+        price_distance + max(Decimal("0"), slippage) + max(Decimal("0"), spread)
+    )
     loss_per_lot = (
-        price_distance / specification.tick_size * effective_tick_value
-    )
+        effective_distance / specification.tick_size * effective_tick_value
+    ) + max(Decimal("0"), commission_per_lot)
+    if loss_per_lot <= 0:
+        raise ValueError("loss per lot must be positive")
+
     raw_volume = monetary_budget / loss_per_lot
-    volume = (
-        (raw_volume / specification.volume_step)
-        .to_integral_value(rounding=ROUND_DOWN)
-        * specification.volume_step
-    )
+    volume = (raw_volume / specification.volume_step).to_integral_value(
+        rounding=ROUND_DOWN
+    ) * specification.volume_step
     if volume < specification.volume_min:
         raise ValueError("calculated volume is below broker minimum")
     volume = min(volume, specification.volume_max)
