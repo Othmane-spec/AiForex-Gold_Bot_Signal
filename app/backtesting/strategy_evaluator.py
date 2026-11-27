@@ -1,9 +1,8 @@
 """Quantitative strategy evaluation and multi-metric backtesting engine."""
 
-from dataclasses import dataclass
-from decimal import Decimal
 import math
-from typing import Sequence
+from collections.abc import Sequence
+from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
@@ -11,7 +10,6 @@ import pandas as pd
 from app.backtesting.engine import BacktestEngine
 from app.backtesting.types import (
     BacktestConfig,
-    BacktestMetrics,
     BacktestSignal,
     BacktestTrade,
 )
@@ -79,7 +77,11 @@ class StrategyEvaluator:
 
         gross_profit = sum(wins)
         gross_loss = abs(sum(losses))
-        profit_factor = gross_profit / gross_loss if gross_loss > 0 else (999.0 if gross_profit > 0 else 0.0)
+        profit_factor = (
+            gross_profit / gross_loss
+            if gross_loss > 0
+            else (999.0 if gross_profit > 0 else 0.0)
+        )
 
         win_rate = (len(wins) / len(trades)) * 100.0
 
@@ -88,24 +90,40 @@ class StrategyEvaluator:
         peak = np.maximum.accumulate(cumulative_pnl)
         drawdowns = peak - cumulative_pnl
         max_dd_amount = float(np.max(drawdowns)) if len(drawdowns) > 0 else 0.0
-        max_dd_percent = (max_dd_amount / float(np.max(peak))) * 100.0 if np.max(peak) > 0 else 0.0
+        max_dd_percent = (
+            (max_dd_amount / float(np.max(peak))) * 100.0 if np.max(peak) > 0 else 0.0
+        )
 
         # Sharpe & Sortino calculation
         returns_series = pd.Series(r_multiples)
         mean_return = float(returns_series.mean())
-        std_return = float(returns_series.std(ddof=1)) if len(returns_series) > 1 else 0.0
+        std_return = (
+            float(returns_series.std(ddof=1)) if len(returns_series) > 1 else 0.0
+        )
         sharpe = (mean_return / std_return) * math.sqrt(252) if std_return > 0 else 0.0
 
         downside_returns = [r for r in r_multiples if r < 0]
-        downside_std = float(pd.Series(downside_returns).std(ddof=1)) if len(downside_returns) > 1 else 0.0
-        sortino = (mean_return / downside_std) * math.sqrt(252) if downside_std > 0 else 0.0
+        downside_std = (
+            float(pd.Series(downside_returns).std(ddof=1))
+            if len(downside_returns) > 1
+            else 0.0
+        )
+        sortino = (
+            (mean_return / downside_std) * math.sqrt(252) if downside_std > 0 else 0.0
+        )
 
         # Expectancy in R: (Win_Rate * Avg_Win_R) - (Loss_Rate * Avg_Loss_R)
         avg_r = float(np.mean(r_multiples))
         win_rate_frac = len(wins) / len(trades)
         loss_rate_frac = len(losses) / len(trades)
-        avg_win_r = float(np.mean([t.r_multiple for t in trades if t.pnl > 0])) if wins else 0.0
-        avg_loss_r = abs(float(np.mean([t.r_multiple for t in trades if t.pnl < 0]))) if losses else 0.0
+        avg_win_r = (
+            float(np.mean([t.r_multiple for t in trades if t.pnl > 0])) if wins else 0.0
+        )
+        avg_loss_r = (
+            abs(float(np.mean([t.r_multiple for t in trades if t.pnl < 0])))
+            if losses
+            else 0.0
+        )
         expectancy_r = (win_rate_frac * avg_win_r) - (loss_rate_frac * avg_loss_r)
 
         metrics = ComprehensiveStrategyMetrics(
