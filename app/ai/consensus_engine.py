@@ -9,10 +9,6 @@ from app.risk.types import RiskAssessment
 
 logger = logging.getLogger(__name__)
 
-# Reasons that indicate a technical/provider failure (not a deliberate rejection).
-# When ALL failing providers match one of these patterns, we classify it as
-# PROVIDER_FAILURE so the caller can apply a deterministic fallback instead of
-# blocking a valid signal.
 _PROVIDER_FAILURE_PATTERNS: tuple[str, ...] = (
     "provider failure",
     "provider timeout",
@@ -37,11 +33,9 @@ class ConsensusResult:
     """Consensus decision and explicit reason.
 
     decision values:
-      - ``CANDIDATE``        – both providers agreed; signal may proceed.
-      - ``NO_TRADE``         – providers were reachable but deliberately rejected.
-      - ``PROVIDER_FAILURE`` – one or more providers were unreachable or returned
-                               invalid content; the deterministic pipeline should
-                               be used as a fallback instead of blocking the signal.
+      - ``CANDIDATE``        – required providers validated and agreed.
+      - ``NO_TRADE``         – providers rejected, conflicted, or unmet config.
+      - ``PROVIDER_FAILURE`` – provider(s) unreachable or timed out.
     """
 
     decision: str
@@ -51,12 +45,21 @@ class ConsensusResult:
 
     @property
     def is_provider_failure(self) -> bool:
-        """True when the result is a technical failure, not a deliberate rejection."""
+        """True when the result is a technical provider failure."""
         return self.decision == "PROVIDER_FAILURE"
 
 
 class ConsensusEngine:
-    """Apply the fixed consensus matrix without trusting confidence scores."""
+    """Apply the fixed consensus matrix with strict policy enforcement."""
+
+    def __init__(
+        self,
+        *,
+        require_two_analyses: bool = True,
+        allow_single_model: bool = False,
+    ) -> None:
+        self._require_two_analyses = require_two_analyses
+        self._allow_single_model = allow_single_model
 
     def evaluate(
         self,
@@ -67,25 +70,21 @@ class ConsensusEngine:
         deterministic_direction: str | None = None,
         risk_assessment: RiskAssessment | None = None,
     ) -> ConsensusResult:
-        """Return a candidate only when both providers independently agree.
+        """Evaluate provider responses enforcing dual-AI or single-model policy."""
+        required_analyses = (
+            1 if (self._allow_single_model or not self._require_two_analyses) else 2
+        )
 
-        When a provider failure is detected (network error, timeout, invalid
-        response) the method returns ``decision="PROVIDER_FAILURE"`` so that
-        callers can apply a deterministic fallback rather than blocking the
-        signal as if the AI had deliberately rejected it.
-        """
-        # --- Guard: need at least two providers configured -------------------
-        if len(result.providers) < 2:
-            # This is a configuration problem, not a runtime provider failure.
+        if len(result.providers) < required_analyses:
             return self._no_trade("at least two independent providers are required")
 
-        # --- Classify each provider result -----------------------------------
         failed_providers = [p for p in result.providers if p.response is None]
-        valid_responses = tuple(p.response for p in result.providers if p.response is not None)
+        valid_responses = tuple(
+            p.response for p in result.providers if p.response is not None
+        )
 
-        if failed_providers:
-            # Determine whether every failure is technical or deliberate.
-            all_technical = all(
+        if len(valid_responses) < required_analyses:
+            all_technical = bool(failed_providers) and all(
                 _is_technical_failure(p.error) for p in failed_providers
             )
             failed_names = ", ".join(p.provider for p in failed_providers)
@@ -94,7 +93,7 @@ class ConsensusEngine:
             )
             if all_technical:
                 logger.warning(
-                    "AI provider technical failure — applying deterministic fallback "
+                    "AI consensus failed due to provider technical failure "
                     "(failed: %s | errors: %s)",
                     failed_names,
                     errors,
@@ -102,10 +101,19 @@ class ConsensusEngine:
                 return self._provider_failure(
                     f"provider technical failure ({failed_names}): {errors}"
                 )
-            # At least one failure is non-technical (e.g. deliberate NO_TRADE).
             return self._no_trade(f"provider failure or invalid response ({errors})")
 
-        # --- All providers responded; validate content -----------------------
+        # If one provider failed but single-model degradation is explicitly allowed
+        # and at least one valid response exists, log the degradation and evaluate it.
+        if failed_providers:
+            failed_names = ", ".join(p.provider for p in failed_providers)
+            logger.warning(
+                "AI consensus degrading to %d valid response(s) because single-model "
+                "mode is allowed (failed: %s)",
+                len(valid_responses),
+                failed_names,
+            )
+
         responses = valid_responses
         if any(
             response.symbol != expected_symbol
@@ -125,17 +133,18 @@ class ConsensusEngine:
             return self._no_trade("provider direction is not tradable")
         if any(not self._valid_levels(response) for response in responses):
             return self._no_trade("symbol, timeframe, or levels are invalid")
-        if (
-            deterministic_direction is not None
-            and direction != deterministic_direction
-        ):
+        if deterministic_direction is not None and direction != deterministic_direction:
             return self._no_trade("AI consensus conflicts with deterministic strategy")
         if risk_assessment is not None and not risk_assessment.accepted:
             return self._no_trade("risk gate rejected the candidate")
         return ConsensusResult(
             decision="CANDIDATE",
             direction=direction,
-            reason="Independent analyst responses agreed",
+            reason=(
+                "Single-model analyst response validated"
+                if len(responses) == 1
+                else "Independent analyst responses agreed"
+            ),
             responses=responses,
         )
 
@@ -154,10 +163,10 @@ class ConsensusEngine:
 
     @staticmethod
     def _no_trade(reason: str) -> ConsensusResult:
-        """Create a deliberate fail-closed result (AI said NO_TRADE)."""
+        """Create a deliberate fail-closed result."""
         return ConsensusResult("NO_TRADE", None, reason, ())
 
     @staticmethod
     def _provider_failure(reason: str) -> ConsensusResult:
-        """Create a technical-failure result (not a deliberate AI rejection)."""
+        """Create a technical-failure result."""
         return ConsensusResult("PROVIDER_FAILURE", None, reason, ())
