@@ -1,7 +1,7 @@
 """Empirical Strategy Benchmark and Comparative Optimizer."""
 
 from decimal import Decimal
-from typing import Any
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -16,19 +16,27 @@ class StrategyOptimizer:
     STRATEGY_DEFAULTS = {
         "EMA_PULLBACK": {
             "optimal_regime": "BULLISH_TREND / BEARISH_TREND",
-            "default_weakness": "Faux signaux en compression de volatilité et consolidation",
+            "default_weakness": (
+                "Faux signaux en compression de volatilité et consolidation"
+            ),
         },
         "BREAKOUT_RETEST": {
             "optimal_regime": "HIGH_VOLATILITY / BREAKOUT",
-            "default_weakness": "Sensibilité aux fausses cassures de range et sweeps institutionnels",
+            "default_weakness": (
+                "Sensibilité aux fausses cassures de range et sweeps institutionnels"
+            ),
         },
         "LIQUIDITY_SWEEP_MSS": {
             "optimal_regime": "RANGING / REVERSAL",
-            "default_weakness": "Retracement prématuré si le momentum institutionnel persiste",
+            "default_weakness": (
+                "Retracement prématuré si le momentum institutionnel persiste"
+            ),
         },
         "MULTI_STRATEGY": {
             "optimal_regime": "ALL_REGIMES",
-            "default_weakness": "Manque de filtrage de régime de marché avant la mise à jour v2",
+            "default_weakness": (
+                "Manque de filtrage de régime de marché avant la mise à jour v2"
+            ),
         },
     }
 
@@ -38,7 +46,9 @@ class StrategyOptimizer:
             select(PerformanceTrade, Signal)
             .join(Signal, PerformanceTrade.signal_id == Signal.id)
             .where(
-                PerformanceTrade.outcome.in_(["WIN", "LOSS", "PARTIAL_WIN", "BREAK_EVEN"]),
+                PerformanceTrade.outcome.in_(
+                    ["WIN", "LOSS", "PARTIAL_WIN", "BREAK_EVEN"]
+                ),
                 Signal.status != "REJECTED",
             )
         ).all()
@@ -54,8 +64,13 @@ class StrategyOptimizer:
 
         benchmarks: list[StrategyBenchmark] = []
 
-        # Make sure our 3 core strategies + MULTI_STRATEGY are represented in a logical order
-        ordered_keys = ["EMA_PULLBACK", "BREAKOUT_RETEST", "LIQUIDITY_SWEEP_MSS", "MULTI_STRATEGY"]
+        # Represent the 3 core strategies + MULTI_STRATEGY in a logical order
+        ordered_keys = [
+            "EMA_PULLBACK",
+            "BREAKOUT_RETEST",
+            "LIQUIDITY_SWEEP_MSS",
+            "MULTI_STRATEGY",
+        ]
         for key in by_strat:
             if key not in ordered_keys:
                 ordered_keys.append(key)
@@ -118,10 +133,16 @@ class StrategyOptimizer:
                 regime_r[reg] = regime_r.get(reg, Decimal("0")) + r_val
 
             tot_dec = Decimal(str(total))
-            win_rate = (Decimal(str(wins)) / tot_dec * Decimal("100")).quantize(Decimal("0.1"))
+            win_rate = (Decimal(str(wins)) / tot_dec * Decimal("100")).quantize(
+                Decimal("0.1")
+            )
             avg_r = (realized_r_total / tot_dec).quantize(Decimal("0.01"))
-            tp1_rate = (Decimal(str(tp1_hits)) / tot_dec * Decimal("100")).quantize(Decimal("0.1"))
-            tp2_rate = (Decimal(str(tp2_hits)) / tot_dec * Decimal("100")).quantize(Decimal("0.1"))
+            tp1_rate = (Decimal(str(tp1_hits)) / tot_dec * Decimal("100")).quantize(
+                Decimal("0.1")
+            )
+            tp2_rate = (Decimal(str(tp2_hits)) / tot_dec * Decimal("100")).quantize(
+                Decimal("0.1")
+            )
 
             if gross_loss_r > 0:
                 pf = (gross_profit_r / gross_loss_r).quantize(Decimal("0.01"))
@@ -132,29 +153,45 @@ class StrategyOptimizer:
 
             # Determine best and worst sessions
             if session_r:
-                sorted_sess = sorted(session_r.items(), key=lambda x: x[1], reverse=True)
-                best_sess = f"{sorted_sess[0][0]} (+{sorted_sess[0][1]:.2f}R)" if sorted_sess[0][1] > 0 else sorted_sess[0][0]
+                sorted_sess = sorted(
+                    session_r.items(), key=lambda x: x[1], reverse=True
+                )
+                best_sess = (
+                    f"{sorted_sess[0][0]} (+{sorted_sess[0][1]:.2f}R)"
+                    if sorted_sess[0][1] > 0
+                    else sorted_sess[0][0]
+                )
                 worst_sess = f"{sorted_sess[-1][0]} ({sorted_sess[-1][1]:.2f}R)"
             else:
                 best_sess = "N/A"
                 worst_sess = "N/A"
 
-            defaults = self.STRATEGY_DEFAULTS.get(strat_name, {
-                "optimal_regime": "VARIABLE",
-                "default_weakness": "Échantillon limité pour déterminer une faiblesse unique",
-            })
+            defaults = self.STRATEGY_DEFAULTS.get(
+                strat_name,
+                {
+                    "optimal_regime": "VARIABLE",
+                    "default_weakness": (
+                        "Échantillon limité pour déterminer une faiblesse unique"
+                    ),
+                },
+            )
 
             # Optimal regime: from data if available, otherwise structural default
             best_regime_candidate = defaults["optimal_regime"]
             if regime_r:
                 sorted_reg = sorted(regime_r.items(), key=lambda x: x[1], reverse=True)
                 if sorted_reg[0][1] > 0:
-                    best_regime_candidate = f"{sorted_reg[0][0]} (+{sorted_reg[0][1]:.2f}R)"
+                    best_regime_candidate = (
+                        f"{sorted_reg[0][0]} (+{sorted_reg[0][1]:.2f}R)"
+                    )
 
             # Specific weakness insights
             weakness = defaults["default_weakness"]
             if tp1_hits > 0 and tp2_hits == 0:
-                weakness = f"Reflux systématique après TP1 (1.0R) - aucun trade n'a converti TP2 (2.0R)"
+                weakness = (
+                    "Reflux systématique après TP1 (1.0R) - "
+                    "aucun trade n'a converti TP2 (2.0R)"
+                )
 
             benchmarks.append(
                 StrategyBenchmark(
