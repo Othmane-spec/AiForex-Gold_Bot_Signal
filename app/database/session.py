@@ -66,8 +66,9 @@ def session_scope(
     database_url: str | None = None,
     max_retries: int = 3,
 ) -> Iterator[Session]:
-    """Yield a transactional session with automatic retry on transient connection/DNS failures."""
+    """Yield a transactional session with retry on transient connection/DNS errors."""
     import time
+
     last_exc = None
     session = None
     for attempt in range(max_retries):
@@ -86,7 +87,7 @@ def session_scope(
             if attempt < max_retries - 1:
                 time.sleep(1.0 * (attempt + 1))
             else:
-                raise last_exc
+                raise last_exc from exc
 
     assert session is not None
     try:
