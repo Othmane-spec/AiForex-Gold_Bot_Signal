@@ -10,7 +10,10 @@ import {
 export const dynamic = "force-dynamic";
 
 function getHeaders() {
-  const token = process.env.DASHBOARD_READ_TOKEN ?? "local-dashboard-token";
+  const token = process.env.DASHBOARD_READ_TOKEN;
+  if (!token) {
+    throw new Error("DASHBOARD_READ_TOKEN is not configured.");
+  }
   return { Authorization: `Bearer ${token}` };
 }
 
