@@ -70,7 +70,7 @@ class EconomicNewsProvider(Protocol):
 
 
 class ForexFactoryCalendarProvider:
-    """Provider consuming authorized structured Fair Economy / Forex Factory calendar feed."""
+    """Provider consuming structured Fair Economy / Forex Factory calendar feed."""
 
     # Official structured JSON endpoint provided by Fair Economy / Forex Factory
     FEED_URL_THIS_WEEK = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
@@ -109,10 +109,14 @@ class ForexFactoryCalendarProvider:
             parsed = self._parse_feed_items(raw_data)
             self._cached_events = parsed
             self._last_fetch_time = now
-            logger.info("Successfully fetched %d economic events from feed", len(parsed))
+            logger.info(
+                "Successfully fetched %d economic events from feed", len(parsed)
+            )
             return self._filter_window(parsed, start_time, end_time, currency)
         except Exception as exc:
-            logger.warning("Failed to fetch fresh news feed: %s. Using cached/fallback.", exc)
+            logger.warning(
+                "Failed to fetch fresh news feed: %s. Using cached/fallback.", exc
+            )
             if self._cached_events:
                 return self._filter_window(
                     self._cached_events, start_time, end_time, currency
@@ -134,7 +138,9 @@ class ForexFactoryCalendarProvider:
                 return parsed
             return []
 
-    def _parse_feed_items(self, raw_items: list[dict[str, Any]]) -> list[EconomicEventItem]:
+    def _parse_feed_items(
+        self, raw_items: list[dict[str, Any]]
+    ) -> list[EconomicEventItem]:
         events: list[EconomicEventItem] = []
         for item in raw_items:
             title = str(item.get("title", "")).strip()
@@ -169,7 +175,8 @@ class ForexFactoryCalendarProvider:
             except Exception:
                 continue
 
-            event_key = f"USD_{title_upper[:32].replace(' ', '_')}_{sched_at.strftime('%Y%m%d%H%M')}"
+            slug = title_upper[:32].replace(" ", "_")
+            event_key = f"USD_{slug}_{sched_at.strftime('%Y%m%d%H%M')}"
             prev_raw = str(item.get("previous", "")) if item.get("previous") else None
             fc_raw = str(item.get("forecast", "")) if item.get("forecast") else None
             act_raw = str(item.get("actual", "")) if item.get("actual") else None
@@ -219,7 +226,9 @@ class ForexFactoryCalendarProvider:
 class FallbackNewsProvider:
     """In-memory resilient fallback provider with static or manual calendar items."""
 
-    def __init__(self, initial_events: Sequence[EconomicEventItem] | None = None) -> None:
+    def __init__(
+        self, initial_events: Sequence[EconomicEventItem] | None = None
+    ) -> None:
         self._events: list[EconomicEventItem] = list(initial_events or [])
 
     def add_event(self, event: EconomicEventItem) -> None:
