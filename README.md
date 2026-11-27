@@ -1,20 +1,17 @@
 # AI Forex & Gold Trading Bot
 
-This project is being developed as a semi-manual Forex and Gold signal
-platform. It uses MT5 for market connectivity, deterministic Python analysis
-and risk controls, independent Claude and GPT analysis, read-only MCP tools,
-Telegram notifications, and Supabase PostgreSQL persistence.
+Semi-manual Forex and Gold (`XAU/USD`) trading signal platform built with FastAPI, SQLAlchemy, MetaTrader 5 market connectivity, dual-AI consensus (NVIDIA NIM), Telegram lifecycle notifications, Supabase PostgreSQL (RLS-hardened), and a read-only Next.js dashboard.
 
-Automatic order execution is not part of V1.
+**Automatic order execution is strictly disabled** — the platform generates, validates, tracks, and notifies signals for human execution only.
 
-## Current status
+## Architecture & Security Highlights
 
-Phase 15 adds a read-only Next.js dashboard. See
-[`ARCHITECTURE.md`](ARCHITECTURE.md) and
-[`DEVELOPMENT_ROADMAP.md`](DEVELOPMENT_ROADMAP.md) for the approved design and
-phase gates.
+- **Deterministic Strategy + Dual-AI Consensus**: Multi-timeframe (`H1` / `M15`) technical and SMC analysis (`EMA_PULLBACK`, `BREAKOUT_RETEST`, `LIQUIDITY_SWEEP_MSS`) validated by two independent AI models under a strict fail-closed policy.
+- **Risk Engine**: Enforces spread, risk-reward, simultaneous open trades, daily drawdown, consecutive-loss cooldown, commission/slippage sizing, and stale-data rejection.
+- **Database Security (Supabase PostgreSQL)**: Row-Level Security (RLS) enabled on all tables, `anon` revoked, `authenticated` restricted to read-only public views and `auth.uid()`-isolated execution/outcome tables.
+- **Observability**: `/health`, `/ready`, `/metrics` (Prometheus), `/api/dashboard/system/health`, and `X-Process-Time-Ms` latency headers. See [`docs/OPERATIONS_AND_MONITORING.md`](docs/OPERATIONS_AND_MONITORING.md).
 
-## Local setup
+## Local Setup
 
 ```powershell
 python -m venv .venv
@@ -24,21 +21,27 @@ Copy-Item .env.example .env
 python -m pytest
 ```
 
-Run the API locally with:
+Apply database migrations:
 
 ```powershell
-python -m uvicorn app.main:app --reload
+python -m alembic upgrade head
+```
+
+Run the API locally:
+
+```powershell
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
 Run the dashboard in a separate terminal:
 
 ```powershell
 Set-Location dashboard
-npm install
+npm ci
 $env:BACKEND_API_URL="http://127.0.0.1:8000"
 $env:DASHBOARD_READ_TOKEN="<same value as BOT_DASHBOARD_READ_TOKEN>"
-npm run dev
+npm run build
+npm run start
 ```
 
-The browser never receives database credentials or the backend read token;
-the Next.js server calls the protected read-only API.
+The browser never receives database credentials or the backend read token; the Next.js BFF proxies only allowlisted read-only endpoints.
