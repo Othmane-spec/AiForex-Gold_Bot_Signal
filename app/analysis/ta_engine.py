@@ -5,7 +5,6 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Final
 
-import numpy as np
 import pandas as pd
 
 from app.analysis.indicators import IndicatorConfig, calculate_indicators
@@ -179,7 +178,7 @@ class TechnicalAnalysisEngine:
         structure: MarketStructure,
         volatility: VolatilityState,
     ) -> MarketRegimeClassification:
-        """Classify regime into BULLISH_TREND, BEARISH_TREND, RANGING, HIGH_VOLATILITY, LOW_VOLATILITY, UNCERTAIN."""
+        """Classify regime (BULLISH_TREND, BEARISH_TREND, RANGING, VOLATILITY, etc.)."""
         close = float(indicators["close"].iloc[-1])
         ema_fast = float(indicators[f"ema_{self._config.ema_fast}"].iloc[-1])
         ema_slow = float(indicators[f"ema_{self._config.ema_slow}"].iloc[-1])
@@ -208,9 +207,8 @@ class TechnicalAnalysisEngine:
                 evidence=tuple(evidence),
             )
 
-        # Bullish Trend: EMA fast > slow, Price > EMA slow, ADX > 20, structure is BULLISH
+        # Bullish Trend: EMA fast > slow, Price > EMA slow, ADX > 20, BULLISH structure
         if ema_fast > ema_slow and close > ema_slow and structure.trend == "BULLISH":
-            trend_dir = "BULLISH"
             if adx_val >= 20.0:
                 evidence.append("EMA50 > EMA200")
                 evidence.append("Price above EMA200")
@@ -224,9 +222,8 @@ class TechnicalAnalysisEngine:
                     evidence=tuple(evidence),
                 )
 
-        # Bearish Trend: EMA fast < slow, Price < EMA slow, ADX > 20, structure is BEARISH
+        # Bearish Trend: EMA fast < slow, Price < EMA slow, ADX > 20, BEARISH structure
         if ema_fast < ema_slow and close < ema_slow and structure.trend == "BEARISH":
-            trend_dir = "BEARISH"
             if adx_val >= 20.0:
                 evidence.append("EMA50 < EMA200")
                 evidence.append("Price below EMA200")
