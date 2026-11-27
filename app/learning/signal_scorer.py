@@ -3,6 +3,7 @@
 import math
 from decimal import Decimal
 from typing import Any
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -11,7 +12,7 @@ from app.learning.types import ScoreCalibrationBucket, SignalQualityReport
 
 
 class SignalQualityScorer:
-    """Evaluates confluence score calibration against real outcomes and audits risk rejections."""
+    """Evaluates confluence score calibration and audits risk rejections."""
 
     BUCKET_RANGES = [
         ("<70%", 0.0, 0.70),
@@ -21,13 +22,15 @@ class SignalQualityScorer:
     ]
 
     def evaluate(self, session: Session) -> SignalQualityReport:
-        """Run statistical scoring on confidence tiers, correlation with realized R, and risk rejections."""
+        """Score confidence tiers, realized R correlation, and risk rejections."""
         # 1. Query trades with signals
         rows = session.execute(
             select(PerformanceTrade, Signal)
             .join(Signal, PerformanceTrade.signal_id == Signal.id)
             .where(
-                PerformanceTrade.outcome.in_(["WIN", "LOSS", "PARTIAL_WIN", "BREAK_EVEN"]),
+                PerformanceTrade.outcome.in_(
+                    ["WIN", "LOSS", "PARTIAL_WIN", "BREAK_EVEN"]
+                ),
                 Signal.status != "REJECTED",
             )
         ).all()
@@ -90,10 +93,14 @@ class SignalQualityScorer:
             tot = b["total"]
             if tot > 0:
                 tot_dec = Decimal(str(tot))
-                wr = (Decimal(str(b["wins"])) / tot_dec * Decimal("100")).quantize(Decimal("0.1"))
+                wr = (Decimal(str(b["wins"])) / tot_dec * Decimal("100")).quantize(
+                    Decimal("0.1")
+                )
                 avg_r = (b["realized_r"] / tot_dec).quantize(Decimal("0.01"))
                 if b["gross_loss_r"] > 0:
-                    pf = (b["gross_profit_r"] / b["gross_loss_r"]).quantize(Decimal("0.01"))
+                    pf = (b["gross_profit_r"] / b["gross_loss_r"]).quantize(
+                        Decimal("0.01")
+                    )
                 elif b["gross_profit_r"] > 0:
                     pf = Decimal("99.99")
                 else:
@@ -121,7 +128,9 @@ class SignalQualityScorer:
             var_conf = sum((c - mean_conf) ** 2 for c in conf_list)
             var_r = sum((r - mean_r) ** 2 for r in r_list)
             if var_conf > 1e-9 and var_r > 1e-9:
-                cov = sum((conf_list[i] - mean_conf) * (r_list[i] - mean_r) for i in range(n))
+                cov = sum(
+                    (conf_list[i] - mean_conf) * (r_list[i] - mean_r) for i in range(n)
+                )
                 corr = cov / math.sqrt(var_conf * var_r)
                 corr_dec = Decimal(str(round(corr, 3)))
             else:
@@ -144,18 +153,21 @@ class SignalQualityScorer:
         # Qualitative calibration recommendation
         if corr_dec > Decimal("0.3"):
             recommendation = (
-                f"Forte calibration positive (r = {corr_dec}) : Les signaux à score élevé (>=75%) démontrent "
-                "une espérance mathématique supérieure. Le filtrage par seuil de confiance est validé."
+                f"Forte calibration positive (r = {corr_dec}) : Les signaux à score "
+                "élevé (>=75%) démontrent une espérance mathématique supérieure. "
+                "Le filtrage par seuil de confiance est validé."
             )
         elif corr_dec >= Decimal("0.0"):
             recommendation = (
-                f"Calibration modérée (r = {corr_dec}) : La corrélation entre score de confluence et R réalisé est "
-                "positive mais atténuée par les reflux post-TP1. Recommandé de maintenir le seuil minimal à 70%."
+                f"Calibration modérée (r = {corr_dec}) : La corrélation entre score "
+                "de confluence et R réalisé est positive mais atténuée par les reflux "
+                "post-TP1. Recommandé de maintenir le seuil minimal à 70%."
             )
         else:
             recommendation = (
-                f"Calibration négative (r = {corr_dec}) : Les scores de confiance élevés ne prédisent pas un R supérieur. "
-                "Un recalibrage des poids d'indicateurs (ATR, RSI, Market Regime) est nécessaire."
+                f"Calibration négative (r = {corr_dec}) : Les scores de confiance "
+                "élevés ne prédisent pas un R supérieur. Un recalibrage des poids "
+                "d'indicateurs (ATR, RSI, Market Regime) est nécessaire."
             )
 
         return SignalQualityReport(
