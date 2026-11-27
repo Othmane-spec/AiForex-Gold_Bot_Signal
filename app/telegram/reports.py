@@ -1,9 +1,9 @@
 """Daily and weekly XAUUSD performance report generators and scheduler."""
 
 import logging
+from collections.abc import Iterable
 from datetime import UTC, date, datetime, time
 from decimal import Decimal
-from typing import Iterable
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -38,7 +38,7 @@ _WEEKDAY_MAP = {
 
 
 def _trade_pips(session: Session, trade: PerformanceTrade, signal: Signal) -> Decimal:
-    """Calculate realized net pips for one completed trade without double-counting partials."""
+    """Calculate realized net pips for one completed trade without double-counting."""
     entry_price = trade.entry_price or (
         signal.entry_max if signal.direction == "BUY" else signal.entry_min
     )
@@ -48,7 +48,9 @@ def _trade_pips(session: Session, trade: PerformanceTrade, signal: Signal) -> De
     if exits:
         total = Decimal("0")
         for ex in exits:
-            total += calculate_pips(signal.direction, entry_price, ex.price) * ex.allocation
+            total += (
+                calculate_pips(signal.direction, entry_price, ex.price) * ex.allocation
+            )
         return total.quantize(Decimal("0.1"))
 
     # Fallback using realized_r and risk distance when no partial exits exist
@@ -133,12 +135,16 @@ class DailyReportService:
         total_loss_pips = abs(sum((p for p in pips_list if p < 0), Decimal("0")))
         net_pips = sum(pips_list, Decimal("0"))
         win_rate = (
-            (Decimal(winning) / Decimal(total) * Decimal("100")).quantize(Decimal("0.01"))
+            (Decimal(winning) / Decimal(total) * Decimal("100")).quantize(
+                Decimal("0.01")
+            )
             if total
             else Decimal("0.00")
         )
         avg_rr = (
-            (sum(rr_values, Decimal("0")) / Decimal(len(rr_values))).quantize(Decimal("0.01"))
+            (sum(rr_values, Decimal("0")) / Decimal(len(rr_values))).quantize(
+                Decimal("0.01")
+            )
             if rr_values
             else Decimal("0.00")
         )
@@ -235,7 +241,9 @@ class WeeklyReportService:
         gross_loss = sum(loss_pips, Decimal("0"))
         net_pips = sum(pips_list, Decimal("0"))
         win_rate = (
-            (Decimal(winning) / Decimal(total) * Decimal("100")).quantize(Decimal("0.01"))
+            (Decimal(winning) / Decimal(total) * Decimal("100")).quantize(
+                Decimal("0.01")
+            )
             if total
             else Decimal("0.00")
         )
@@ -250,14 +258,18 @@ class WeeklyReportService:
             else Decimal("0.0")
         )
         avg_rr = (
-            (sum(rr_values, Decimal("0")) / Decimal(len(rr_values))).quantize(Decimal("0.01"))
+            (sum(rr_values, Decimal("0")) / Decimal(len(rr_values))).quantize(
+                Decimal("0.01")
+            )
             if rr_values
             else Decimal("0.00")
         )
         max_dd_pct = (max_dd / base_equity * Decimal("100")).quantize(Decimal("0.01"))
         generated, approved, rejected = _ai_signal_counts(session, start_utc, end_utc)
         approval_rate = (
-            (Decimal(approved) / Decimal(generated) * Decimal("100")).quantize(Decimal("0.01"))
+            (Decimal(approved) / Decimal(generated) * Decimal("100")).quantize(
+                Decimal("0.01")
+            )
             if generated
             else Decimal("0.00")
         )
@@ -289,7 +301,7 @@ class WeeklyReportService:
 
 
 class NotificationScheduler:
-    """Schedule automated daily and weekly reports respecting timezone and idempotency."""
+    """Schedule automated daily and weekly reports respecting timezone."""
 
     def __init__(
         self,
@@ -312,7 +324,7 @@ class NotificationScheduler:
         return time(hour=int(hh), minute=int(mm))
 
     def run_due_reports(self, session: Session, *, now: datetime | None = None) -> int:
-        """Check configured daily and weekly schedules and deliver any due reports once."""
+        """Check configured daily and weekly schedules and deliver due reports once."""
         if not self._chat_ids:
             return 0
         current = now or datetime.now(UTC)
@@ -352,7 +364,10 @@ class NotificationScheduler:
         if pref.enable_weekly_report:
             target_weekday = _WEEKDAY_MAP.get(pref.weekly_report_day.upper(), 4)
             target_time = self._parse_hhmm(pref.weekly_report_time)
-            if local_now.weekday() == target_weekday and local_now.time() >= target_time:
+            if (
+                local_now.weekday() == target_weekday
+                and local_now.time() >= target_time
+            ):
                 weekly = self._weekly_service.build_report(
                     session, anchor_date=local_now.date(), timezone_name=pref.timezone
                 )
