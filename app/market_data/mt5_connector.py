@@ -34,7 +34,9 @@ class MT5Gateway(Protocol):
     def get_account_snapshot(self) -> AccountSnapshot:
         """Retrieve account state needed by risk controls."""
 
-    def get_closed_trades(self, start: datetime, end: datetime) -> Sequence["BrokerClosedTrade"]:
+    def get_closed_trades(
+        self, start: datetime, end: datetime
+    ) -> Sequence["BrokerClosedTrade"]:
         """Retrieve grouped broker positions that closed in the interval."""
 
 
@@ -84,9 +86,7 @@ class MetaTrader5Connector:
 
         initialize = mt5.initialize
         connected = (
-            initialize(self._terminal_path)
-            if self._terminal_path
-            else initialize()
+            initialize(self._terminal_path) if self._terminal_path else initialize()
         )
         if not connected:
             self._connected = False
@@ -100,12 +100,16 @@ class MetaTrader5Connector:
         info_fn = getattr(mt5, "symbol_info", None)
         if info_fn is not None:
             info = info_fn(symbol)
-            if info is not None and (getattr(info, "visible", False) or getattr(info, "select", False)):
+            if info is not None and (
+                getattr(info, "visible", False) or getattr(info, "select", False)
+            ):
                 return
         if not mt5.symbol_select(symbol, True):
             if info_fn is not None:
                 info = info_fn(symbol)
-                if info is not None and (getattr(info, "visible", False) or getattr(info, "select", False)):
+                if info is not None and (
+                    getattr(info, "visible", False) or getattr(info, "select", False)
+                ):
                     return
             self._connected = False
             raise MT5ConnectionError(f"failed to select MT5 symbol {symbol}")
@@ -253,18 +257,24 @@ class MetaTrader5Connector:
         result: list[BrokerClosedTrade] = []
         for position_id, position_deals in grouped.items():
             exits = [
-                deal for deal in position_deals
+                deal
+                for deal in position_deals
                 if getattr(deal, "entry", None) == getattr(mt5, "DEAL_ENTRY_OUT", 1)
             ]
             entries = [
-                deal for deal in position_deals
+                deal
+                for deal in position_deals
                 if getattr(deal, "entry", None) == getattr(mt5, "DEAL_ENTRY_IN", 0)
             ]
             if not exits or not entries:
                 continue
             entry = entries[0]
             exit_deal = exits[-1]
-            direction = "BUY" if getattr(entry, "type", None) == getattr(mt5, "DEAL_TYPE_BUY", 0) else "SELL"
+            direction = (
+                "BUY"
+                if getattr(entry, "type", None) == getattr(mt5, "DEAL_TYPE_BUY", 0)
+                else "SELL"
+            )
             result.append(
                 BrokerClosedTrade(
                     position_id=position_id,
@@ -273,13 +283,19 @@ class MetaTrader5Connector:
                     direction=direction,
                     entry_price=Decimal(str(getattr(entry, "price", 0))),
                     exit_price=Decimal(str(getattr(exit_deal, "price", 0))),
-                    volume=Decimal(str(sum(float(getattr(deal, "volume", 0)) for deal in exits))),
-                    pnl=Decimal(str(sum(
-                        float(getattr(deal, "profit", 0))
-                        + float(getattr(deal, "commission", 0))
-                        + float(getattr(deal, "swap", 0))
-                        for deal in exits
-                    ))),
+                    volume=Decimal(
+                        str(sum(float(getattr(deal, "volume", 0)) for deal in exits))
+                    ),
+                    pnl=Decimal(
+                        str(
+                            sum(
+                                float(getattr(deal, "profit", 0))
+                                + float(getattr(deal, "commission", 0))
+                                + float(getattr(deal, "swap", 0))
+                                for deal in exits
+                            )
+                        )
+                    ),
                     closed_at=datetime.fromtimestamp(
                         int(getattr(exit_deal, "time", 0)), tz=UTC
                     ),
