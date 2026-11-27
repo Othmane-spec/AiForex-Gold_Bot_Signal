@@ -1,6 +1,6 @@
 """XAU/USD Fundamental Analysis Engine.
 
-Evaluates US macroeconomic releases against forecasts, historical data, and Federal Reserve
+Evaluates US macroeconomic releases against forecasts, history, and Federal Reserve
 monetary policy expectations to classify directional bias on Gold (XAU/USD).
 """
 
@@ -15,7 +15,6 @@ from app.news.types import (
     FedPolicyImpact,
     FundamentalAnalysisResult,
     GoldBias,
-    ImpactLevel,
 )
 
 logger = logging.getLogger(__name__)
@@ -45,7 +44,10 @@ class GoldFundamentalAnalyzer:
                 confidence_score=50,
                 fed_policy_impact=FedPolicyImpact.NEUTRAL,
                 surprise_magnitude=Decimal("0"),
-                narrative=f"Upcoming {event.title}. Actual data pending; macro bias currently neutral.",
+                narrative=(
+                    f"Upcoming {event.title}. Actual data pending; "
+                    "macro bias currently neutral."
+                ),
                 metadata={"status": "PENDING_RELEASE"},
             )
 
@@ -60,7 +62,10 @@ class GoldFundamentalAnalyzer:
 
         # Determine if this indicator is an Inflation / Labor / Growth / Rate indicator
         is_inflation = any(k in title_upper for k in ("CPI", "PCE", "INFLATION", "PPI"))
-        is_labor = any(k in title_upper for k in ("PAYROLL", "NFP", "JOBLESS", "EMPLOYMENT", "UNEMPLOYMENT"))
+        is_labor = any(
+            k in title_upper
+            for k in ("PAYROLL", "NFP", "JOBLESS", "EMPLOYMENT", "UNEMPLOYMENT")
+        )
         is_rate = any(k in title_upper for k in ("INTEREST RATE", "FOMC", "FUNDS RATE"))
         is_growth = any(k in title_upper for k in ("GDP", "RETAIL SALES", "PMI", "ISM"))
 
@@ -72,13 +77,9 @@ class GoldFundamentalAnalyzer:
 
         # Logic:
         # In general for US economic data:
-        # Stronger US data (High CPI, Strong NFP, High Rates, Strong GDP) ->
-        # Hawkish Fed / Higher Real Yields / Stronger USD -> BEARISH GOLD (negative score)
-        #
-        # Weaker US data (Cooling CPI, Weak NFP, Rising Unemployment, Rate Cuts) ->
-        # Dovish Fed / Lower Real Yields / Weaker USD -> BULLISH GOLD (positive score)
-        #
-        # Exception: Unemployment Rate - Higher unemployment is WEAK labor -> Dovish Fed -> BULLISH GOLD
+        # Stronger US data -> Hawkish Fed / Stronger USD -> BEARISH GOLD (negative)
+        # Weaker US data -> Dovish Fed / Weaker USD -> BULLISH GOLD (positive)
+        # Exception: Higher unemployment = WEAK labor -> Dovish Fed -> BULLISH GOLD
 
         if is_rate:
             if actual > forecast:
@@ -86,19 +87,28 @@ class GoldFundamentalAnalyzer:
                 gold_bias = GoldBias.BEARISH
                 score = -85
                 confidence = 95
-                narrative = "Hawkish Fed rate decision above forecast. Direct upward pressure on yields and USD; strongly bearish for Gold."
+                narrative = (
+                    "Hawkish Fed rate decision above forecast. Direct upward pressure "
+                    "on yields and USD; strongly bearish for Gold."
+                )
             elif actual < forecast:
                 fed_impact = FedPolicyImpact.DOVISH
                 gold_bias = GoldBias.BULLISH
                 score = 85
                 confidence = 95
-                narrative = "Dovish Fed rate decision/cut below forecast. Lower opportunity cost of holding Gold; strongly bullish for Gold."
+                narrative = (
+                    "Dovish Fed rate decision/cut below forecast. Lower opportunity "
+                    "cost of holding Gold; strongly bullish for Gold."
+                )
             else:
                 fed_impact = FedPolicyImpact.NEUTRAL
                 gold_bias = GoldBias.NEUTRAL
                 score = 0
                 confidence = 80
-                narrative = "Fed rate decision in line with expectations. Market had priced in outcome; focus shifts to FOMC press conference."
+                narrative = (
+                    "Fed rate decision in line with expectations. Market priced in "
+                    "outcome; focus shifts to FOMC press conference."
+                )
 
         elif is_inflation:
             if diff > Decimal("0.1"):
@@ -106,19 +116,30 @@ class GoldFundamentalAnalyzer:
                 gold_bias = GoldBias.BEARISH
                 score = -75
                 confidence = 90
-                narrative = f"US Inflation ({event.title}) printed hot at {actual} vs {forecast} forecast. Reinforces higher-for-longer Fed policy, boosting USD and weighing heavily on Gold."
+                narrative = (
+                    f"US Inflation ({event.title}) printed hot at {actual} vs "
+                    f"{forecast} forecast. Reinforces higher-for-longer Fed policy, "
+                    "boosting USD and weighing heavily on Gold."
+                )
             elif diff < Decimal("-0.1"):
                 fed_impact = FedPolicyImpact.DOVISH
                 gold_bias = GoldBias.BULLISH
                 score = 75
                 confidence = 90
-                narrative = f"US Inflation ({event.title}) cooled to {actual} vs {forecast} forecast. Decreases pressure on Fed, weighing on real yields and boosting Gold."
+                narrative = (
+                    f"US Inflation ({event.title}) cooled to {actual} vs {forecast} "
+                    "forecast. Decreases pressure on Fed, weighing on real yields "
+                    "and boosting Gold."
+                )
             else:
                 fed_impact = FedPolicyImpact.NEUTRAL
                 gold_bias = GoldBias.NEUTRAL
                 score = 0
                 confidence = 75
-                narrative = f"US Inflation ({event.title}) released in line with expectations at {actual}. Impact already largely priced in."
+                narrative = (
+                    f"US Inflation ({event.title}) released in line with expectations "
+                    f"at {actual}. Impact already largely priced in."
+                )
 
         elif is_labor:
             if "UNEMPLOYMENT" in title_upper:
@@ -128,19 +149,30 @@ class GoldFundamentalAnalyzer:
                     gold_bias = GoldBias.BULLISH
                     score = 65
                     confidence = 85
-                    narrative = f"US Unemployment Rate increased to {actual}% vs {forecast}% forecast. Signs of labor cooling support Fed easing expectations; bullish for Gold."
+                    narrative = (
+                        f"US Unemployment Rate increased to {actual}% vs {forecast}% "
+                        "forecast. Signs of labor cooling support Fed easing "
+                        "expectations; bullish for Gold."
+                    )
                 elif diff < Decimal("-0.1"):
                     fed_impact = FedPolicyImpact.HAWKISH
                     gold_bias = GoldBias.BEARISH
                     score = -65
                     confidence = 85
-                    narrative = f"US Unemployment Rate dropped to {actual}% vs {forecast}% forecast. Tight labor market keeps Fed cautious on rate cuts; bearish for Gold."
+                    narrative = (
+                        f"US Unemployment Rate dropped to {actual}% vs {forecast}% "
+                        "forecast. Tight labor market keeps Fed cautious on rate "
+                        "cuts; bearish for Gold."
+                    )
                 else:
                     fed_impact = FedPolicyImpact.NEUTRAL
                     gold_bias = GoldBias.NEUTRAL
                     score = 0
                     confidence = 75
-                    narrative = f"US Unemployment Rate met consensus at {actual}%. Neutral Gold impact."
+                    narrative = (
+                        f"US Unemployment Rate met consensus at {actual}%. "
+                        "Neutral Gold impact."
+                    )
             else:
                 # NFP / Jobless Claims / Payrolls
                 if "JOBLESS" in title_upper:
@@ -150,13 +182,19 @@ class GoldFundamentalAnalyzer:
                         gold_bias = GoldBias.BULLISH
                         score = 45
                         confidence = 75
-                        narrative = f"Initial Jobless Claims rose to {actual} vs {forecast}. Macro labor softening supports Gold."
+                        narrative = (
+                            f"Initial Jobless Claims rose to {actual} vs {forecast}. "
+                            "Macro labor softening supports Gold."
+                        )
                     elif diff < Decimal("-10000"):
                         fed_impact = FedPolicyImpact.HAWKISH
                         gold_bias = GoldBias.BEARISH
                         score = -45
                         confidence = 75
-                        narrative = f"Initial Jobless Claims fell to {actual} vs {forecast}. Robust labor market supports USD; mild headwind for Gold."
+                        narrative = (
+                            f"Initial Jobless Claims fell to {actual} vs {forecast}. "
+                            "Robust labor market supports USD; mild headwind for Gold."
+                        )
                     else:
                         fed_impact = FedPolicyImpact.NEUTRAL
                         gold_bias = GoldBias.NEUTRAL
@@ -170,19 +208,30 @@ class GoldFundamentalAnalyzer:
                         gold_bias = GoldBias.BEARISH
                         score = -70
                         confidence = 90
-                        narrative = f"US Non-Farm Payrolls surged to {actual} vs {forecast} forecast. Solid employment growth reduces Fed cut odds, driving USD higher and pressuring Gold."
+                        narrative = (
+                            f"US Non-Farm Payrolls surged to {actual} vs {forecast} "
+                            "forecast. Solid employment growth reduces Fed cut odds, "
+                            "driving USD higher and pressuring Gold."
+                        )
                     elif diff < Decimal("-30000"):
                         fed_impact = FedPolicyImpact.DOVISH
                         gold_bias = GoldBias.BULLISH
                         score = 70
                         confidence = 90
-                        narrative = f"US Non-Farm Payrolls missed at {actual} vs {forecast} forecast. Significant labor slowdown accelerates Fed easing expectations; bullish for Gold."
+                        narrative = (
+                            f"US Non-Farm Payrolls missed at {actual} vs {forecast} "
+                            "forecast. Significant labor slowdown accelerates Fed "
+                            "easing expectations; bullish for Gold."
+                        )
                     else:
                         fed_impact = FedPolicyImpact.NEUTRAL
                         gold_bias = GoldBias.NEUTRAL
                         score = 0
                         confidence = 75
-                        narrative = f"US Non-Farm Payrolls near forecast ({actual} vs {forecast}). Neutral immediate Gold reaction."
+                        narrative = (
+                            f"US Non-Farm Payrolls near forecast "
+                            f"({actual} vs {forecast}). Neutral Gold reaction."
+                        )
 
         elif is_growth:
             # GDP, Retail Sales, ISM
@@ -191,19 +240,30 @@ class GoldFundamentalAnalyzer:
                 gold_bias = GoldBias.BEARISH
                 score = -45
                 confidence = 80
-                narrative = f"US Economic Activity ({event.title}) beat expectations at {actual} vs {forecast}. Resilient US growth strengthens DXY; bearish Gold bias."
+                narrative = (
+                    f"US Economic Activity ({event.title}) beat expectations at "
+                    f"{actual} vs {forecast}. Resilient US growth strengthens DXY; "
+                    "bearish Gold bias."
+                )
             elif surprise_pct < Decimal("-15"):
                 fed_impact = FedPolicyImpact.DOVISH
                 gold_bias = GoldBias.BULLISH
                 score = 45
                 confidence = 80
-                narrative = f"US Economic Activity ({event.title}) lagged consensus at {actual} vs {forecast}. Slower growth curbs yield upside; supportive for Gold."
+                narrative = (
+                    f"US Economic Activity ({event.title}) lagged consensus at "
+                    f"{actual} vs {forecast}. Slower growth curbs yield upside; "
+                    "supportive for Gold."
+                )
             else:
                 fed_impact = FedPolicyImpact.NEUTRAL
                 gold_bias = GoldBias.NEUTRAL
                 score = 0
                 confidence = 70
-                narrative = f"{event.title} aligned with market consensus. Neutral directional impulse for Gold."
+                narrative = (
+                    f"{event.title} aligned with market consensus. "
+                    "Neutral directional impulse for Gold."
+                )
 
         else:
             # Generic event
@@ -211,18 +271,24 @@ class GoldFundamentalAnalyzer:
                 gold_bias = GoldBias.BEARISH
                 score = -20
                 fed_impact = FedPolicyImpact.HAWKISH
-                narrative = f"{event.title} printed higher than expected. Mildly bullish USD / bearish Gold."
+                narrative = (
+                    f"{event.title} printed higher than expected. "
+                    "Mildly bullish USD / bearish Gold."
+                )
             elif diff < Decimal("0"):
                 gold_bias = GoldBias.BULLISH
                 score = 20
                 fed_impact = FedPolicyImpact.DOVISH
-                narrative = f"{event.title} printed lower than expected. Mildly bearish USD / bullish Gold."
+                narrative = (
+                    f"{event.title} printed lower than expected. "
+                    "Mildly bearish USD / bullish Gold."
+                )
             else:
                 gold_bias = GoldBias.NEUTRAL
                 score = 0
                 narrative = f"{event.title} in line with forecast."
 
-        # High Uncertainty condition: if revisions contradict current print or surprise is mixed
+        # High Uncertainty if revisions contradict current print or surprise is mixed
         if previous is not None and forecast is not None:
             # If actual beat forecast but was lower than previous by large margin
             if (actual > forecast and actual < previous * Decimal("0.85")) or (
@@ -230,7 +296,10 @@ class GoldFundamentalAnalyzer:
             ):
                 gold_bias = GoldBias.HIGH_UNCERTAINTY
                 confidence = 55
-                narrative += " High uncertainty due to conflicting trend relative to previous historical data."
+                narrative += (
+                    " High uncertainty due to conflicting trend "
+                    "relative to previous historical data."
+                )
 
         return FundamentalAnalysisResult(
             event_id=event_id,
@@ -255,7 +324,7 @@ class GoldFundamentalAnalyzer:
         recent_analyses: list[FundamentalAnalysisResult],
         now: datetime | None = None,
     ) -> dict[str, Any]:
-        """Aggregate recent individual event analyses into an overall macro sentiment for Gold."""
+        """Aggregate recent individual event analyses into overall Gold sentiment."""
         current_time = now or datetime.now(UTC)
         if not recent_analyses:
             return {
