@@ -166,7 +166,7 @@ class TpSlScenarioResult:
 
 @dataclass(frozen=True, slots=True)
 class TpAnalyticsSummary:
-    """In-depth empirical breakdown of Take Profit achievements and post-TP1 retracements."""
+    """Empirical breakdown of Take Profit achievements and post-TP1 retracements."""
 
     total_trades: int
     tp1_hit_rate: Decimal
@@ -215,12 +215,10 @@ class ScoreCalibrationBucket:
 
 @dataclass(frozen=True, slots=True)
 class SignalQualityReport:
-    """Statistical evaluation of confluence score reliability and risk filter rejections."""
+    """Statistical evaluation of confluence score reliability and rejections."""
 
     buckets: tuple[ScoreCalibrationBucket, ...]
     correlation_coefficient: Decimal
     total_evaluated: int
     rejections_by_reason: dict[str, int]
     recommendation: str
-
-
