@@ -1,6 +1,6 @@
 """Timezone-aware XAUUSD session identification and range analysis."""
 
-from datetime import UTC, datetime, time
+from datetime import UTC, date, datetime, time
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -27,8 +27,12 @@ class TradingSessionEngine:
         day = date.astimezone(UTC).date()
         return (
             self._window(SessionKind.ASIAN, day, self._ASIA_ZONE, time(8), time(16)),
-            self._window(SessionKind.LONDON, day, self._LONDON_ZONE, time(8), time(16, 30)),
-            self._window(SessionKind.NEW_YORK, day, self._NEW_YORK_ZONE, time(8), time(17)),
+            self._window(
+                SessionKind.LONDON, day, self._LONDON_ZONE, time(8), time(16, 30)
+            ),
+            self._window(
+                SessionKind.NEW_YORK, day, self._NEW_YORK_ZONE, time(8), time(17)
+            ),
         )
 
     def classify(self, timestamp: datetime) -> SessionKind:
@@ -36,7 +40,9 @@ class TradingSessionEngine:
         timestamp = self._utc(timestamp)
         windows = self.windows_for_date(timestamp)
         london = next(window for window in windows if window.kind == SessionKind.LONDON)
-        new_york = next(window for window in windows if window.kind == SessionKind.NEW_YORK)
+        new_york = next(
+            window for window in windows if window.kind == SessionKind.NEW_YORK
+        )
         if london.contains(timestamp) and new_york.contains(timestamp):
             return SessionKind.LONDON_NEW_YORK_OVERLAP
         for window in windows:
@@ -56,7 +62,9 @@ class TradingSessionEngine:
         """Calculate session ranges and sweep events from OHLCV candles."""
         if candles.empty:
             current = self._utc(timestamp or datetime.now(UTC))
-            return SessionContext(current, self.classify(current), news_blackout=news_blackout)
+            return SessionContext(
+                current, self.classify(current), news_blackout=news_blackout
+            )
         required = {"open", "high", "low", "close"}
         missing = required.difference(candles.columns)
         if missing:
@@ -115,32 +123,54 @@ class TradingSessionEngine:
         metrics: tuple[SessionMetrics, ...],
         windows: tuple[SessionWindow, ...],
     ) -> tuple[SessionSweepEvent, ...]:
-        asian = next((item for item in metrics if item.session == SessionKind.ASIAN), None)
+        asian = next(
+            (item for item in metrics if item.session == SessionKind.ASIAN), None
+        )
         sweep_windows = tuple(
             window
             for window in windows
             if window.kind in {SessionKind.LONDON, SessionKind.NEW_YORK}
         )
-        if asian is None or asian.high is None or asian.low is None or not sweep_windows:
+        if (
+            asian is None
+            or asian.high is None
+            or asian.low is None
+            or not sweep_windows
+        ):
             return ()
         times = self._times(candles)
         rows = candles.loc[
             times.map(
-                lambda timestamp: any(window.contains(timestamp.to_pydatetime()) for window in sweep_windows)
+                lambda timestamp: any(
+                    window.contains(timestamp.to_pydatetime())
+                    for window in sweep_windows
+                )
             )
         ]
         events: list[SessionSweepEvent] = []
-        for index, row in rows.iterrows():
-            timestamp = times.loc[index].to_pydatetime()
-            high, low, close = (Decimal(str(row[column])) for column in ("high", "low", "close"))
+        for ts_raw, (_, row) in zip(times, rows.iterrows(), strict=False):
+            timestamp = ts_raw.to_pydatetime()
+            high, low, close = (
+                Decimal(str(row[column])) for column in ("high", "low", "close")
+            )
             if high > asian.high and close <= asian.high:
-                events.append(SessionSweepEvent(SessionKind.ASIAN, "BEARISH", asian.high, high, timestamp))
+                events.append(
+                    SessionSweepEvent(
+                        SessionKind.ASIAN, "BEARISH", asian.high, high, timestamp
+                    )
+                )
             if low < asian.low and close >= asian.low:
-                events.append(SessionSweepEvent(SessionKind.ASIAN, "BULLISH", asian.low, low, timestamp))
+                events.append(
+                    SessionSweepEvent(
+                        SessionKind.ASIAN, "BULLISH", asian.low, low, timestamp
+                    )
+                )
         return tuple(events)
 
     @staticmethod
-    def _equal_levels(values: tuple[Decimal, ...], tolerance: Decimal) -> tuple[Decimal, ...]:
+    def _equal_levels(
+        values: tuple[Decimal, ...], tolerance: Decimal
+    ) -> tuple[Decimal, ...]:
         if tolerance <= 0:
             return ()
         levels: list[Decimal] = []
@@ -152,7 +182,7 @@ class TradingSessionEngine:
     @staticmethod
     def _window(
         kind: SessionKind,
-        day,
+        day: date,
         zone: ZoneInfo,
         starts: time,
         ends: time,
