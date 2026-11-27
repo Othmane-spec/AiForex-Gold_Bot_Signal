@@ -118,6 +118,7 @@ class Signal(Base):
     __table_args__ = (
         UniqueConstraint("idempotency_key"),
         Index("ix_signals_symbol_generated", "symbol_id", "generated_at"),
+        Index("ix_signals_status_generated", "status", "generated_at"),
     )
 
     id: Mapped[UUID] = uuid_column()
@@ -155,6 +156,7 @@ class SignalAnalysis(Base):
     """A provider-specific analysis associated with a signal."""
 
     __tablename__ = "signal_analyses"
+    __table_args__ = (Index("ix_signal_analyses_signal_id", "signal_id"),)
 
     id: Mapped[UUID] = uuid_column()
     signal_id: Mapped[UUID] = mapped_column(ForeignKey("signals.id"), nullable=False)
@@ -171,6 +173,7 @@ class RiskAssessment(Base):
     """Deterministic risk decision for a signal."""
 
     __tablename__ = "risk_assessments"
+    __table_args__ = (Index("ix_risk_assessments_signal_id", "signal_id"),)
 
     id: Mapped[UUID] = uuid_column()
     signal_id: Mapped[UUID] = mapped_column(
@@ -227,7 +230,10 @@ class TradeExit(Base):
 
     __tablename__ = "trade_exits"
     __table_args__ = (
-        UniqueConstraint("performance_trade_id", "target", name="uq_trade_exits_target"),
+        UniqueConstraint(
+            "performance_trade_id", "target", name="uq_trade_exits_target"
+        ),
+        Index("ix_trade_exits_trade_id", "performance_trade_id"),
     )
 
     id: Mapped[UUID] = uuid_column()
@@ -238,7 +244,9 @@ class TradeExit(Base):
     price: Mapped[Decimal] = mapped_column(Financial, nullable=False)
     allocation: Mapped[Decimal] = mapped_column(Numeric(8, 6), nullable=False)
     realized_r: Mapped[Decimal] = mapped_column(Financial, nullable=False)
-    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    occurred_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
     source: Mapped[str] = mapped_column(String(16), nullable=False)
 
 
@@ -247,8 +255,12 @@ class PerformanceTrade(Base):
 
     __tablename__ = "performance_trades"
     __table_args__ = (
-        UniqueConstraint("signal_id", "source", name="uq_performance_trade_signal_source"),
+        UniqueConstraint(
+            "signal_id", "source", name="uq_performance_trade_signal_source"
+        ),
         Index("ix_performance_trades_closed_at", "closed_at"),
+        Index("ix_performance_trades_signal_id", "signal_id"),
+        Index("ix_performance_trades_outcome_status", "outcome", "status"),
     )
 
     id: Mapped[UUID] = uuid_column()
@@ -264,8 +276,7 @@ class PerformanceTrade(Base):
     opened_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     performance_metadata: Mapped[dict[str, Any]] = mapped_column(
-        "metadata",
-        StructuredJSON, nullable=False, default=dict
+        "metadata", StructuredJSON, nullable=False, default=dict
     )
 
 
@@ -416,9 +427,7 @@ class NewsImpactAnalysis(Base):
     fundamental_score: Mapped[int] = mapped_column(
         Integer, nullable=False
     )  # -100 to +100
-    confidence_score: Mapped[int] = mapped_column(
-        Integer, nullable=False
-    )  # 0 to 100
+    confidence_score: Mapped[int] = mapped_column(Integer, nullable=False)  # 0 to 100
     narrative: Mapped[str] = mapped_column(Text, nullable=False)
     analysis_metadata: Mapped[dict[str, Any]] = mapped_column(
         "metadata", StructuredJSON, nullable=False, default=dict
@@ -429,9 +438,7 @@ class GoldFundamentalSentiment(Base):
     """Aggregate macroeconomic sentiment snapshot for XAU/USD."""
 
     __tablename__ = "gold_fundamental_sentiment"
-    __table_args__ = (
-        Index("ix_gold_fundamental_calculated_at", "calculated_at"),
-    )
+    __table_args__ = (Index("ix_gold_fundamental_calculated_at", "calculated_at"),)
 
     id: Mapped[UUID] = uuid_column()
     calculated_at: Mapped[datetime] = mapped_column(
@@ -459,9 +466,7 @@ class NewsTradingRestriction(Base):
     )
 
     id: Mapped[UUID] = uuid_column()
-    event_id: Mapped[UUID | None] = mapped_column(
-        ForeignKey("economic_events.id")
-    )
+    event_id: Mapped[UUID | None] = mapped_column(ForeignKey("economic_events.id"))
     blackout_start: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )
@@ -524,15 +529,33 @@ class NotificationPreference(Base):
     singleton_key: Mapped[str] = mapped_column(
         String(32), default="default", unique=True, nullable=False
     )
-    enable_new_signal: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    enable_trade_live: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    enable_trade_progress: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    enable_trade_completed: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    enable_daily_report: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    enable_weekly_report: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    daily_report_time: Mapped[str] = mapped_column(String(5), default="22:00", nullable=False)
-    weekly_report_day: Mapped[str] = mapped_column(String(16), default="FRIDAY", nullable=False)
-    weekly_report_time: Mapped[str] = mapped_column(String(5), default="22:05", nullable=False)
+    enable_new_signal: Mapped[bool] = mapped_column(
+        Boolean, default=True, nullable=False
+    )
+    enable_trade_live: Mapped[bool] = mapped_column(
+        Boolean, default=True, nullable=False
+    )
+    enable_trade_progress: Mapped[bool] = mapped_column(
+        Boolean, default=True, nullable=False
+    )
+    enable_trade_completed: Mapped[bool] = mapped_column(
+        Boolean, default=True, nullable=False
+    )
+    enable_daily_report: Mapped[bool] = mapped_column(
+        Boolean, default=True, nullable=False
+    )
+    enable_weekly_report: Mapped[bool] = mapped_column(
+        Boolean, default=True, nullable=False
+    )
+    daily_report_time: Mapped[str] = mapped_column(
+        String(5), default="22:00", nullable=False
+    )
+    weekly_report_day: Mapped[str] = mapped_column(
+        String(16), default="FRIDAY", nullable=False
+    )
+    weekly_report_time: Mapped[str] = mapped_column(
+        String(5), default="22:05", nullable=False
+    )
     timezone: Mapped[str] = mapped_column(
         String(64), default="Africa/Casablanca", nullable=False
     )
@@ -556,6 +579,12 @@ class NotificationDelivery(Base):
         Index("ix_notification_deliveries_event_type", "event_type"),
         Index("ix_notification_deliveries_created_at", "created_at"),
         Index("ix_notification_deliveries_signal_id", "signal_id"),
+        Index(
+            "ix_notification_deliveries_lookup",
+            "signal_id",
+            "event_type",
+            "chat_id",
+        ),
     )
 
     id: Mapped[UUID] = uuid_column()
