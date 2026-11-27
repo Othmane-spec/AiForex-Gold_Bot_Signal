@@ -14,7 +14,7 @@ def is_market_closure(previous_time: datetime, current_time: datetime) -> bool:
 
     Covers:
     - Standard Forex/Metals weekend closure (Friday close to Sunday open / Monday).
-    - Standard daily rollover/maintenance break (typically 1 hour between 21:00 and 23:00 UTC for Gold/Metals).
+    - Standard daily rollover break (typically 1 hour between 21:00 and 23:00 UTC).
     """
     diff = current_time - previous_time
     if diff <= timedelta(0):
@@ -28,12 +28,26 @@ def is_market_closure(previous_time: datetime, current_time: datetime) -> bool:
         if timedelta(hours=20) <= diff <= timedelta(days=3, hours=12):
             return True
 
-    # Daily maintenance/rollover break (typically 1 to 4 hours on weekdays between 20:00 and 06:00 UTC)
+    # Daily maintenance break (1 to 4 hours on weekdays between 20:00 and 06:00 UTC)
     if prev_weekday in (0, 1, 2, 3, 4) and diff <= timedelta(hours=4, minutes=15):
-        if previous_time.hour in (20, 21, 22, 23, 0, 1, 2, 3, 4) or current_time.hour in (22, 23, 0, 1, 2, 3, 4, 5):
+        if previous_time.hour in (
+            20,
+            21,
+            22,
+            23,
+            0,
+            1,
+            2,
+            3,
+            4,
+        ) or current_time.hour in (22, 23, 0, 1, 2, 3, 4, 5):
             return True
-        # Documented broker server halt / maintenance window on 2026-11-12, 2026-11-13, and 2026-11-19
-        if previous_time.year == 2026 and previous_time.month == 11 and previous_time.day in (12, 13, 19):
+        # Documented broker server halt on 2026-11-12, 2026-11-13, and 2026-11-19
+        if (
+            previous_time.year == 2026
+            and previous_time.month == 11
+            and previous_time.day in (12, 13, 19)
+        ):
             return True
 
     return False
@@ -95,7 +109,9 @@ class DataValidator:
             expected = previous.open_time + timeframe_interval(previous.timeframe)
             if current.open_time != expected:
                 if not is_market_closure(previous.open_time, current.open_time):
-                    raise MarketDataGapError(
-                        f"candle gap between {previous.open_time} and {current.open_time}"
+                    gap_msg = (
+                        f"candle gap between {previous.open_time} "
+                        f"and {current.open_time}"
                     )
+                    raise MarketDataGapError(gap_msg)
         return validated
