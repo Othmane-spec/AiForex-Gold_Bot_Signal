@@ -1,9 +1,10 @@
 """Application configuration and environment validation."""
 
+from decimal import Decimal
 from functools import lru_cache
 from typing import Annotated
 
-from pydantic import AliasChoices, Field, SecretStr, field_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -29,6 +30,9 @@ class Settings(BaseSettings):
     mt5_symbol_mappings: str = "XAUUSD=XAUUSD"
     market_data_lookback_candles: Annotated[int, Field(ge=2, le=5000)] = 200
     market_data_scheduler_poll_seconds: Annotated[float, Field(gt=0, le=60)] = 1.0
+    market_data_max_tick_age_seconds: Annotated[int, Field(ge=5, le=3600)] = 120
+    risk_commission_per_lot: Annotated[Decimal, Field(ge=0, le=500)] = Decimal("7.0")
+    risk_slippage_points: Annotated[Decimal, Field(ge=0, le=50)] = Decimal("0.20")
     news_status: str = Field(
         default="UNAVAILABLE",
         validation_alias=AliasChoices("NEWS_STATUS", "BOT_NEWS_STATUS"),
@@ -37,15 +41,11 @@ class Settings(BaseSettings):
     openai_api_key: SecretStr | None = None
     ai_primary_provider: str = Field(
         default="nvidia",
-        validation_alias=AliasChoices(
-            "AI_PRIMARY_PROVIDER", "BOT_AI_PRIMARY_PROVIDER"
-        ),
+        validation_alias=AliasChoices("AI_PRIMARY_PROVIDER", "BOT_AI_PRIMARY_PROVIDER"),
     )
     ai_fallback_enabled: bool = Field(
         default=True,
-        validation_alias=AliasChoices(
-            "AI_FALLBACK_ENABLED", "BOT_AI_FALLBACK_ENABLED"
-        ),
+        validation_alias=AliasChoices("AI_FALLBACK_ENABLED", "BOT_AI_FALLBACK_ENABLED"),
     )
     ai_fallback_provider: str = Field(
         default="openai",
@@ -104,9 +104,7 @@ class Settings(BaseSettings):
             default=1,
             ge=0,
             le=5,
-            validation_alias=AliasChoices(
-                "BOT_AI_MAX_RETRIES", "AI_MAX_RETRIES"
-            ),
+            validation_alias=AliasChoices("BOT_AI_MAX_RETRIES", "AI_MAX_RETRIES"),
         ),
     ] = 1
     ai_retry_delay_seconds: Annotated[
@@ -164,13 +162,56 @@ class Settings(BaseSettings):
     telegram_rate_limit_per_second: Annotated[float, Field(gt=0, le=30)] = 20.0
     dashboard_read_token: SecretStr | None = None
 
+    @field_validator("database_url", mode="before")
+    @classmethod
+    def normalize_database_url(cls, value: object) -> object:
+        """Treat blank database URLs as unset so require_database_url fails cleanly."""
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("nvidia_base_url")
+    @classmethod
+    def validate_nvidia_base_url(cls, value: str) -> str:
+        """Require HTTPS for remote AI provider endpoints."""
+        normalized = value.strip().rstrip("/")
+        if normalized.startswith("https://"):
+            return normalized
+        if normalized.startswith(("http://localhost", "http://127.0.0.1")):
+            return normalized
+        raise ValueError("nvidia_base_url must use https://")
+
+    @field_validator("dashboard_read_token")
+    @classmethod
+    def validate_dashboard_read_token(cls, value: SecretStr | None) -> SecretStr | None:
+        """Reject empty or whitespace-only dashboard tokens."""
+        if value is not None and not value.get_secret_value().strip():
+            raise ValueError("dashboard_read_token must not be empty")
+        return value
+
+    @model_validator(mode="after")
+    def validate_production_security(self) -> "Settings":
+        """Enforce stronger token requirements in staging and production."""
+        if self.environment in {"production", "staging"}:
+            if self.dashboard_read_token is None:
+                raise ValueError(
+                    "dashboard_read_token is required in staging and production"
+                )
+            if len(self.dashboard_read_token.get_secret_value().strip()) < 16:
+                raise ValueError(
+                    "dashboard_read_token must be at least 16 characters "
+                    "in staging and production"
+                )
+        return self
+
     @field_validator("enable_auto_execution")
     @classmethod
     def reject_auto_execution(cls, value: bool) -> bool:
-        """Enforce the strict safety invariant that automatic execution is never enabled."""
+        """Enforce the strict safety invariant against auto-execution."""
         if value:
             raise ValueError(
-                "AUTOMATIC ORDER EXECUTION IS STRICTLY FORBIDDEN BY SYSTEM SAFETY POLICY"
+                "AUTOMATIC ORDER EXECUTION IS STRICTLY FORBIDDEN "
+                "BY SYSTEM SAFETY POLICY"
             )
         return False
 
@@ -203,9 +244,7 @@ class Settings(BaseSettings):
             raise ValueError(f"news_status must be one of {sorted(valid_states)}")
         return normalized
 
-    @field_validator(
-        "telegram_allowed_user_ids", "telegram_chat_ids", mode="before"
-    )
+    @field_validator("telegram_allowed_user_ids", "telegram_chat_ids", mode="before")
     @classmethod
     def normalize_telegram_user_ids(cls, value: object) -> object:
         """Accept one Telegram user ID or a comma-separated list."""
