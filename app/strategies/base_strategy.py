@@ -1,6 +1,6 @@
 """Strategy contracts and shared result types."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Protocol
 
