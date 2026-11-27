@@ -63,9 +63,7 @@ class SignalLifecycleService:
     ) -> None:
         """Record a manual execution confirmation."""
         self._authorize(actor_id)
-        record = self._transition(
-            signal_id, SignalStatus.EXECUTION_CONFIRMED, actor_id
-        )
+        record = self._transition(signal_id, SignalStatus.EXECUTION_CONFIRMED, actor_id)
         if record.execution is None:
             self._store.save(
                 SignalRecord(
