@@ -1,8 +1,8 @@
 """Forensic loss analyzer for completed losing trades."""
 
-from datetime import UTC, datetime
+from datetime import datetime
 from decimal import Decimal
-from typing import Any
+
 import pandas as pd
 
 from app.learning.types import ForensicLossReport
@@ -28,7 +28,7 @@ class ForensicLossAnalyzer:
         m15_candles: pd.DataFrame,
         h1_candles: pd.DataFrame | None = None,
     ) -> ForensicLossReport:
-        """Inspect candles around execution and classify primary and secondary failure factors."""
+        """Inspect candles around execution and classify failure factors."""
         norm_dir = direction.upper()
         entry_float = float(entry_price)
         sl_float = float(stop_loss)
@@ -83,7 +83,9 @@ class ForensicLossAnalyzer:
             contributing_factors.append("WEEKEND_HOLD")
 
         # Factor B: Illiquid Session Rollover Hours (21:00 - 23:30 UTC)
-        if opened_at.hour in {21, 22, 23} and (opened_at.hour != 23 or opened_at.minute < 30):
+        if opened_at.hour in {21, 22, 23} and (
+            opened_at.hour != 23 or opened_at.minute < 30
+        ):
             contributing_factors.append("SESSION_ILLIQUID_HOURS")
 
         # Factor C: Volatility Noise SL (SL too close for Gold M15)
