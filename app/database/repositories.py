@@ -93,7 +93,9 @@ class StrategyRepository:
     def list_active(self) -> list[Strategy]:
         return list(
             self._session.scalars(
-                select(Strategy).where(Strategy.active.is_(True)).order_by(Strategy.name)
+                select(Strategy)
+                .where(Strategy.active.is_(True))
+                .order_by(Strategy.name)
             )
         )
 
@@ -138,9 +140,7 @@ class SignalRepository:
         return self._session.get(Signal, signal_id)
 
     def get_by_idempotency_key(self, key: str) -> Signal | None:
-        return self._session.scalar(
-            select(Signal).where(Signal.idempotency_key == key)
-        )
+        return self._session.scalar(select(Signal).where(Signal.idempotency_key == key))
 
     def create(self, **fields: Any) -> Signal:
         signal = Signal(**fields)
@@ -153,9 +153,7 @@ class SignalRepository:
             raise ValueError("limit must be positive")
         return list(
             self._session.scalars(
-                select(Signal)
-                .order_by(Signal.generated_at.desc())
-                .limit(limit)
+                select(Signal).order_by(Signal.generated_at.desc()).limit(limit)
             )
         )
 
@@ -363,7 +361,7 @@ class SystemEventRepository:
 
 
 class EconomicEventRepository:
-    """Persist and query economic events, impact analyses, sentiments, and news restrictions."""
+    """Persist and query economic events, impact analyses, and news restrictions."""
 
     def __init__(self, session: Session) -> None:
         self._session = session
@@ -393,7 +391,11 @@ class EconomicEventRepository:
         raw_payload: dict[str, Any] | None = None,
     ) -> EconomicEvent:
         event = self.get_by_key(event_key)
-        now = datetime.now(scheduled_at.tzinfo) if scheduled_at.tzinfo else datetime.utcnow()
+        now = (
+            datetime.now(scheduled_at.tzinfo)
+            if scheduled_at.tzinfo
+            else datetime.utcnow()
+        )
         if event is None:
             event = EconomicEvent(
                 event_key=event_key,
@@ -445,6 +447,7 @@ class EconomicEventRepository:
         currency: str = "USD",
     ) -> list[EconomicEvent]:
         from datetime import timedelta
+
         cutoff = now + (window if window is not None else timedelta(hours=48))
         query = (
             select(EconomicEvent)
@@ -548,7 +551,11 @@ class EconomicEventRepository:
         exit_atr_ratio: Any = None,
         actual_resumed_at: datetime | None = None,
     ) -> NewsTradingRestriction:
-        now = datetime.now(blackout_start.tzinfo) if blackout_start.tzinfo else datetime.utcnow()
+        now = (
+            datetime.now(blackout_start.tzinfo)
+            if blackout_start.tzinfo
+            else datetime.utcnow()
+        )
         restriction = NewsTradingRestriction(
             event_id=event_id,
             blackout_start=blackout_start,
@@ -572,7 +579,9 @@ class EconomicEventRepository:
                 .where(
                     NewsTradingRestriction.blackout_start <= now,
                     NewsTradingRestriction.blackout_end >= now,
-                    NewsTradingRestriction.restriction_status.in_(["ACTIVE", "STABILIZATION_HOLD"]),
+                    NewsTradingRestriction.restriction_status.in_(
+                        ["ACTIVE", "STABILIZATION_HOLD"]
+                    ),
                 )
                 .order_by(NewsTradingRestriction.blackout_start.desc())
             )
@@ -616,4 +625,3 @@ class EconomicEventRepository:
                 .limit(limit)
             )
         )
-
