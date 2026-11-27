@@ -1,7 +1,9 @@
 """Smart Money Concepts (SMC) deterministic detector without look-ahead bias."""
 
 from dataclasses import dataclass
+
 import pandas as pd
+
 from app.analysis.market_structure import confirmed_swings
 
 
@@ -32,7 +34,8 @@ class FairValueGap:
 class LiquiditySweepResult:
     """Confirmed liquidity sweep event."""
 
-    sweep_type: str  # "BULLISH" (swept lows, reversing up) or "BEARISH" (swept highs, reversing down)
+    # "BULLISH" (swept lows, reversing up) or "BEARISH" (swept highs, reversing down)
+    sweep_type: str
     level_swept: float
     sweep_extreme: float
     candle_index: int
@@ -54,7 +57,7 @@ def detect_equal_highs_lows(
     atr_value: float,
     tolerance_atr_multiple: float = 0.15,
 ) -> tuple[EqualLevel, ...]:
-    """Detect Equal Highs (EQH) and Equal Lows (EQL) within configurable ATR tolerance."""
+    """Detect Equal Highs (EQH) and Equal Lows (EQL) within ATR tolerance."""
     if len(data) < 10 or atr_value <= 0:
         return ()
 
@@ -73,12 +76,13 @@ def detect_equal_highs_lows(
         if abs(val1 - val2) <= tolerance:
             pos1 = data.index.get_loc(idx1)
             pos2 = data.index.get_loc(idx2)
+            assert isinstance(pos1, int) and isinstance(pos2, int)
             results.append(
                 EqualLevel(
                     level_type="EQH",
                     price=round((val1 + val2) / 2.0, 5),
                     tolerance=round(tolerance, 5),
-                    candle_indices=(int(pos1), int(pos2)),
+                    candle_indices=(pos1, pos2),
                     confirmed=True,
                 )
             )
@@ -91,12 +95,13 @@ def detect_equal_highs_lows(
         if abs(val1 - val2) <= tolerance:
             pos1 = data.index.get_loc(idx1)
             pos2 = data.index.get_loc(idx2)
+            assert isinstance(pos1, int) and isinstance(pos2, int)
             results.append(
                 EqualLevel(
                     level_type="EQL",
                     price=round((val1 + val2) / 2.0, 5),
                     tolerance=round(tolerance, 5),
-                    candle_indices=(int(pos1), int(pos2)),
+                    candle_indices=(pos1, pos2),
                     confirmed=True,
                 )
             )
@@ -117,8 +122,12 @@ def detect_liquidity_sweep(
     # Derive swing levels if none provided
     if not levels:
         swings = confirmed_swings(data)
-        high_points = swings.loc[swings["swing_high"], "confirmed_swing_high"].dropna().tolist()
-        low_points = swings.loc[swings["swing_low"], "confirmed_swing_low"].dropna().tolist()
+        high_points = (
+            swings.loc[swings["swing_high"], "confirmed_swing_high"].dropna().tolist()
+        )
+        low_points = (
+            swings.loc[swings["swing_low"], "confirmed_swing_low"].dropna().tolist()
+        )
     else:
         high_points = levels
         low_points = levels
@@ -144,12 +153,12 @@ def detect_liquidity_sweep(
                 )
 
         # Check Bullish Sweep (sweeps low, closes back above)
-        for l in low_points:
-            if low < l and close > l:
+        for level in low_points:
+            if low < level and close > level:
                 # Confirmed bullish sweep
                 return LiquiditySweepResult(
                     sweep_type="BULLISH",
-                    level_swept=round(float(l), 5),
+                    level_swept=round(float(level), 5),
                     sweep_extreme=round(low, 5),
                     candle_index=candle_idx,
                     confirmed_close=round(close, 5),
@@ -167,7 +176,7 @@ def detect_displacement(
     min_body_ratio: float = 0.65,
     min_atr_ratio: float = 0.9,
 ) -> str | None:
-    """Detect if a candle exhibits strong directional displacement ('BULLISH', 'BEARISH', or None)."""
+    """Detect strong directional displacement ('BULLISH', 'BEARISH', or None)."""
     total_range = candle_high - candle_low
     if total_range <= 0 or (atr_value > 0 and total_range < atr_value * min_atr_ratio):
         return None
@@ -193,11 +202,12 @@ def detect_fair_value_gaps(
 
     start_idx = max(2, len(data) - lookback_bars)
     fvgs: list[FairValueGap] = []
-    current_close = float(data["close"].iloc[-1])
 
     for i in range(start_idx, len(data)):
         c0 = data.iloc[i - 2]
-        c1 = data.iloc[i - 1]
+        _c1 = data.iloc[
+            i - 1
+        ]  # middle candle (unused directly but part of FVG pattern)
         c2 = data.iloc[i]
 
         # Bullish FVG: Low of candle 2 > High of candle 0
@@ -257,8 +267,9 @@ def detect_market_structure_shift(
         return None
 
     if sweep.sweep_type == "BULLISH":
-        # Swept lows -> looking for bullish MSS: break above the most recent lower high prior to or during sweep
-        high_points = swings.iloc[:sweep_idx + 1]
+        # Swept lows -> looking for bullish MSS:
+        # break above the most recent lower high prior to or during sweep
+        high_points = swings.iloc[: sweep_idx + 1]
         prior_highs = high_points.loc[high_points["swing_high"], "confirmed_swing_high"]
         if prior_highs.empty:
             return None
@@ -275,7 +286,7 @@ def detect_market_structure_shift(
 
     elif sweep.sweep_type == "BEARISH":
         # Swept highs -> looking for bearish MSS: break below the most recent higher low
-        low_points = swings.iloc[:sweep_idx + 1]
+        low_points = swings.iloc[: sweep_idx + 1]
         prior_lows = low_points.loc[low_points["swing_low"], "confirmed_swing_low"]
         if prior_lows.empty:
             return None
