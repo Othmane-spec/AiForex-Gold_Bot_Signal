@@ -35,7 +35,7 @@ class SignalNotification:
     rr_1: Decimal | None = None
     rr_2: Decimal | None = None
     rr_3: Decimal | None = None
-    partial_tp_allocations: tuple[Decimal, Decimal, Decimal] = ()
+    partial_tp_allocations: tuple[Decimal, ...] = ()
     trade_management_notes: tuple[str, ...] = ()
 
 
@@ -60,7 +60,9 @@ class TradeProgressEvent:
     signal_id: UUID
     symbol: str
     direction: str
-    event_label: str  # TP1_REACHED, TP2_REACHED, TP3_REACHED, BREAK_EVEN, SL_MODIFIED, PARTIAL_CLOSE, SL_REACHED
+    # TP1_REACHED, TP2_REACHED, TP3_REACHED, BREAK_EVEN,
+    # SL_MODIFIED, PARTIAL_CLOSE, SL_REACHED
+    event_label: str
     trigger_price: Decimal
     realized_pips: Decimal
     remaining_targets: tuple[str, ...]
@@ -78,7 +80,9 @@ class TradeCompletedEvent:
     direction: str
     entry_price: Decimal
     exit_price: Decimal
-    result_label: str  # TAKE PROFIT 1 / 2 / 3, STOP LOSS, BREAK-EVEN, MANUAL CLOSE, PARTIAL CLOSE
+    result_label: (
+        str  # TAKE PROFIT 1 / 2 / 3, STOP LOSS, BREAK-EVEN, MANUAL CLOSE, PARTIAL CLOSE
+    )
     net_pips: Decimal
     gross_pips: Decimal
     financial_pnl: Decimal
