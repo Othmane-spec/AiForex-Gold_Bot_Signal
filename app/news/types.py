@@ -1,35 +1,35 @@
-"""Types and data structures for the XAU/USD Economic News & Fundamental Analysis module."""
+"""Types and data structures for XAU/USD Economic News & Fundamental Analysis."""
 
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
-from enum import Enum
+from enum import StrEnum
 from typing import Any
 from uuid import UUID
 
 
-class ImpactLevel(str, Enum):
+class ImpactLevel(StrEnum):
     HIGH = "HIGH"
     MEDIUM = "MEDIUM"
     LOW = "LOW"
     NON_ECONOMIC = "NON_ECONOMIC"
 
 
-class GoldBias(str, Enum):
+class GoldBias(StrEnum):
     BULLISH = "BULLISH GOLD"
     BEARISH = "BEARISH GOLD"
     NEUTRAL = "NEUTRAL GOLD"
     HIGH_UNCERTAINTY = "HIGH UNCERTAINTY"
 
 
-class FedPolicyImpact(str, Enum):
+class FedPolicyImpact(StrEnum):
     HAWKISH = "HAWKISH"
     DOVISH = "DOVISH"
     NEUTRAL = "NEUTRAL"
     UNCERTAIN = "UNCERTAIN"
 
 
-class AlignmentStatus(str, Enum):
+class AlignmentStatus(StrEnum):
     ALIGNED = "ALIGNED"
     DIVERGENT = "DIVERGENT"
     NEUTRAL_NEWS = "NEUTRAL_NEWS"
@@ -65,7 +65,9 @@ class FundamentalAnalysisResult:
     event_title: str
     analyzed_at: datetime
     gold_bias: GoldBias
-    fundamental_score: int  # -100 (Extremely Bearish Gold) to +100 (Extremely Bullish Gold)
+    fundamental_score: (
+        int  # -100 (Extremely Bearish Gold) to +100 (Extremely Bullish Gold)
+    )
     confidence_score: int  # 0 to 100
     fed_policy_impact: FedPolicyImpact
     surprise_magnitude: Decimal | None
