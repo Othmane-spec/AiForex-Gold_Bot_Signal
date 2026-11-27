@@ -1,6 +1,8 @@
 """Persistence bridge for conservative simulated signal outcomes."""
 
-from datetime import UTC, datetime
+from datetime import datetime
+from typing import Literal
+
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
@@ -10,12 +12,16 @@ from app.database.models.entities import (
     Signal,
     TradeExit,
 )
-from app.performance.outcome_engine import OutcomeCandle, OutcomeSignal, evaluate_simulated_signal
+from app.performance.outcome_engine import (
+    OutcomeCandle,
+    OutcomeSignal,
+    evaluate_simulated_signal,
+)
 
 
 def evaluate_expired_signals(session: Session, *, now: datetime | None = None) -> int:
     """Persist simulations for all validated signals that have complete price levels."""
-    current = (now or datetime.now(UTC)).astimezone(UTC)
+    _ = now  # kept for signature compatibility
 
     # Purge any historical simulated trades belonging to rejected signals
     rejected_sim_trade_ids = session.scalars(
@@ -28,18 +34,24 @@ def evaluate_expired_signals(session: Session, *, now: datetime | None = None) -
     ).all()
     if rejected_sim_trade_ids:
         session.execute(
-            delete(TradeExit).where(TradeExit.performance_trade_id.in_(rejected_sim_trade_ids))
+            delete(TradeExit).where(
+                TradeExit.performance_trade_id.in_(rejected_sim_trade_ids)
+            )
         )
         session.execute(
-            delete(PerformanceTrade).where(PerformanceTrade.id.in_(rejected_sim_trade_ids))
+            delete(PerformanceTrade).where(
+                PerformanceTrade.id.in_(rejected_sim_trade_ids)
+            )
         )
         session.flush()
 
     signals = session.scalars(
-        select(Signal).where(
+        select(Signal)
+        .where(
             Signal.stop_loss.is_not(None),
             Signal.status != "REJECTED",
-        ).order_by(Signal.generated_at.asc())
+        )
+        .order_by(Signal.generated_at.asc())
     ).all()
     created = 0
     for signal in signals:
@@ -70,14 +82,27 @@ def evaluate_expired_signals(session: Session, *, now: datetime | None = None) -
         if risk <= 0:
             continue
 
-        tp1 = signal.take_profit_1 or (entry + risk if signal.direction == "BUY" else entry - risk)
-        tp2 = signal.take_profit_2 or signal.take_profit or (entry + 2 * risk if signal.direction == "BUY" else entry - 2 * risk)
-        tp3 = signal.take_profit_3 or (entry + 3 * risk if signal.direction == "BUY" else entry - 3 * risk)
+        tp1 = signal.take_profit_1 or (
+            entry + risk if signal.direction == "BUY" else entry - risk
+        )
+        tp2 = (
+            signal.take_profit_2
+            or signal.take_profit
+            or (entry + 2 * risk if signal.direction == "BUY" else entry - 2 * risk)
+        )
+        tp3 = signal.take_profit_3 or (
+            entry + 3 * risk if signal.direction == "BUY" else entry - 3 * risk
+        )
 
+        if signal.direction not in {"BUY", "SELL"}:
+            continue
+        direction_lit: Literal["BUY", "SELL"] = (
+            "BUY" if signal.direction == "BUY" else "SELL"
+        )
         metadata = signal.performance_metadata or {}
         outcome = evaluate_simulated_signal(
             OutcomeSignal(
-                direction=signal.direction,
+                direction=direction_lit,
                 entry=entry,
                 stop_loss=signal.stop_loss,
                 take_profit_1=tp1,
@@ -86,14 +111,13 @@ def evaluate_expired_signals(session: Session, *, now: datetime | None = None) -
                 generated_at=signal.generated_at,
                 expires_at=signal.expires_at,
             ),
-            [
-                OutcomeCandle(c.open_time, c.high, c.low)
-                for c in candles
-            ],
+            [OutcomeCandle(c.open_time, c.high, c.low) for c in candles],
         )
 
-        # Monetary PnL approximation based on risk budget (e.g. 500 USD per trade for 0.5% risk)
-        monetary_pnl = outcome.realized_r * 500 if outcome.realized_r is not None else None
+        # Monetary PnL approximation based on risk budget (e.g. 500 USD per 0.5% risk)
+        monetary_pnl = (
+            outcome.realized_r * 500 if outcome.realized_r is not None else None
+        )
         trade_meta = {
             "reason": outcome.reason,
             "levels": metadata,
