@@ -6,10 +6,16 @@ from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from threading import Event
-from typing import Any, Protocol, runtime_checkable
+from typing import Protocol, runtime_checkable
 
+from app.ai.audit_service import AIAuditService
+from app.ai.base_provider import BaseAIProvider
+from app.ai.consensus_engine import ConsensusEngine
+from app.ai.consensus_persistence import ConsensusPersistenceService
+from app.ai.fallback_manager import FallbackManager
 from app.ai.nvidia_provider import NvidiaProvider
 from app.ai.orchestrator import AIOrchestrator
+from app.ai.providers import ClaudeClient, GeminiClient, GPTClient
 from app.config import Settings, get_settings
 from app.database.repositories import (
     EconomicEventRepository,
@@ -17,7 +23,6 @@ from app.database.repositories import (
     StrategyRepository,
     SymbolRepository,
 )
-from app.news.calendar_sync import CalendarSyncManager
 from app.database.session import session_scope
 from app.logging_config import configure_logging
 from app.market_data.candle_collector import CandleCollector, timeframe_interval
@@ -33,14 +38,16 @@ from app.market_data.scheduler import MarketDataScheduler
 from app.market_data.symbol_mapper import SymbolMapper
 from app.monitoring.alerts import Alert, AlertService
 from app.monitoring.metrics import TradingMetrics
-from app.performance.simulation import evaluate_expired_signals
+from app.news.calendar_sync import CalendarSyncManager
 from app.performance.mt5_sync import sync_closed_mt5_trades
+from app.performance.simulation import evaluate_expired_signals
 from app.pipeline.signal_worker import (
     SignalGenerationWorker,
     WorkerEvaluationRequest,
     WorkerEvaluationResult,
 )
 from app.risk.risk_engine import RiskEngine
+from app.risk.state_tracker import compute_portfolio_risk_snapshot
 from app.strategies.breakout_retest import BreakoutRetestStrategy
 from app.strategies.ema_pullback import EMAPullbackStrategy
 from app.strategies.liquidity_sweep_mss import LiquiditySweepMSSStrategy
@@ -175,7 +182,7 @@ class MarketDataProcess:
 
         with session_scope(self._database_url) as session:
             strategy_repo = StrategyRepository(session)
-            # Prioritize MULTI_STRATEGY so all 3 core strategies are evaluated simultaneously
+            # Prioritize MULTI_STRATEGY so all 3 core strategies run simultaneously
             multi_strat = strategy_repo.get_version(
                 MultiStrategyEngine.name, MultiStrategyEngine.version
             )
@@ -203,7 +210,8 @@ class MarketDataProcess:
                 h1_df = repo.get_candles_dataframe(symbol_record.id, "H1", limit=250)
                 if len(m15_df) < 200 or len(h1_df) < 200:
                     logger.warning(
-                        "skipping signal evaluation for %s: insufficient candles for EMA200 (m15=%d, h1=%d)",
+                        "skipping signal evaluation for %s: "
+                        "insufficient candles for EMA200 (m15=%d, h1=%d)",
                         canonical_symbol,
                         len(m15_df),
                         len(h1_df),
@@ -222,25 +230,34 @@ class MarketDataProcess:
                     )
                     continue
 
-                # Deduplication: do not re-emit duplicate signals if an active VALIDATED signal
-                # is already open for this symbol and has not reached its SL, TP, or expired.
+                # Deduplication: skip if an active VALIDATED signal is already open
+                # for this symbol and has not reached its SL, TP, or expired.
                 d_bid = Decimal(str(tick.bid))
                 d_ask = Decimal(str(tick.ask))
                 signal_repo = SignalRepository(session)
                 recent_signals = signal_repo.list_recent(limit=25)
                 active_signals = [
-                    s for s in recent_signals
+                    s
+                    for s in recent_signals
                     if s.symbol_id == symbol_record.id
-                    and s.status == "VALIDATED"
+                    and s.status
+                    in {"VALIDATED", "SENT", "ACCEPTED", "EXECUTION_CONFIRMED"}
                     and s.expires_at > current
                     and not (
-                        (s.direction == "SELL" and (d_ask >= s.stop_loss or d_bid <= s.take_profit))
-                        or (s.direction == "BUY" and (d_bid <= s.stop_loss or d_ask >= s.take_profit))
+                        (
+                            s.direction == "SELL"
+                            and (d_ask >= s.stop_loss or d_bid <= s.take_profit)
+                        )
+                        or (
+                            s.direction == "BUY"
+                            and (d_bid <= s.stop_loss or d_ask >= s.take_profit)
+                        )
                     )
                 ]
                 if active_signals:
                     logger.info(
-                        "skipping signal evaluation for %s: active signal %s (%s) already active until %s",
+                        "skipping signal evaluation for %s: active signal %s "
+                        "(%s) already active until %s",
                         canonical_symbol,
                         active_signals[0].id,
                         active_signals[0].direction,
@@ -249,10 +266,16 @@ class MarketDataProcess:
                     continue
 
                 candle_time_str = m15_df.index[-1].isoformat()
-                candle_idempotency_key = f"{canonical_symbol}-{strategy.name}-{candle_time_str}"
-                if signal_repo.get_by_idempotency_key(candle_idempotency_key) is not None:
+                candle_idempotency_key = (
+                    f"{canonical_symbol}-{strategy.name}-{candle_time_str}"
+                )
+                if (
+                    signal_repo.get_by_idempotency_key(candle_idempotency_key)
+                    is not None
+                ):
                     logger.debug(
-                        "skipping signal evaluation for %s: candle %s already processed",
+                        "skipping signal evaluation for %s: "
+                        "candle %s already processed",
                         canonical_symbol,
                         candle_time_str,
                     )
@@ -263,15 +286,17 @@ class MarketDataProcess:
                 news_risk_info = None
                 if self._calendar_sync is not None:
                     try:
-                        if (
-                            self._last_calendar_sync is None
-                            or (current - self._last_calendar_sync) > timedelta(minutes=30)
-                        ):
+                        if self._last_calendar_sync is None or (
+                            current - self._last_calendar_sync
+                        ) > timedelta(minutes=30):
                             self._calendar_sync.sync(session, now=current)
                             self._last_calendar_sync = current
 
                         news_risk_info = self._calendar_sync.get_risk_assessment(
-                            current, current_spread=d_ask - d_bid, m15_df=m15_df, session=session
+                            current,
+                            current_spread=d_ask - d_bid,
+                            m15_df=m15_df,
+                            session=session,
                         )
                         if not news_risk_info.can_trade or news_risk_info.is_blackout:
                             eval_news_status = "BLACKOUT"
@@ -283,6 +308,32 @@ class MarketDataProcess:
                             eval_news_status = "CLEAR"
                     except Exception as err:
                         logger.warning("Error evaluating dynamic news risk: %s", err)
+
+                current_settings = get_settings()
+                tick_ts = (
+                    tick.timestamp.astimezone(UTC)
+                    if tick.timestamp.tzinfo
+                    else tick.timestamp.replace(tzinfo=UTC)
+                )
+                latest_candle_ts = m15_df.index[-1].to_pydatetime()
+                if latest_candle_ts.tzinfo is None:
+                    latest_candle_ts = latest_candle_ts.replace(tzinfo=UTC)
+                prices_are_stale = (
+                    abs((current - tick_ts).total_seconds())
+                    > current_settings.market_data_max_tick_age_seconds
+                    or (current - latest_candle_ts).total_seconds() > 35 * 60
+                )
+
+                equity_dec = Decimal(str(acct.equity))
+                balance_dec = Decimal(str(acct.balance))
+                portfolio = compute_portfolio_risk_snapshot(
+                    session,
+                    account_equity=equity_dec,
+                    account_balance=balance_dec,
+                    risk_per_trade=Decimal("0.005"),
+                    max_daily_drawdown=Decimal("0.02"),
+                    now=current,
+                )
 
                 request = WorkerEvaluationRequest(
                     symbol=canonical_symbol,
@@ -296,18 +347,24 @@ class MarketDataProcess:
                     max_spread=Decimal("3.0"),
                     min_risk_reward=Decimal("2.0"),
                     news_status=eval_news_status,
-                    account_equity=Decimal(str(acct.equity)),
+                    account_equity=equity_dec,
                     risk_per_trade=Decimal("0.005"),
                     max_risk_per_trade=Decimal("0.01"),
-                    simultaneous_trades=len(active_signals),
+                    simultaneous_trades=portfolio.simultaneous_trades,
                     max_simultaneous_trades=2,
-                    daily_drawdown=Decimal("0.0"),
+                    daily_drawdown=portfolio.daily_drawdown,
                     max_daily_drawdown=Decimal("0.02"),
                     symbol_specification=spec,
-                    prices_are_stale=False,
+                    prices_are_stale=prices_are_stale,
                     idempotency_key=candle_idempotency_key,
                     generated_at=current,
                     expires_at=current + timedelta(minutes=45),
+                    daily_risk_allocated=portfolio.daily_risk_allocated,
+                    consecutive_losses=portfolio.consecutive_losses,
+                    cooldown_active=portfolio.cooldown_active,
+                    commission_per_lot=current_settings.risk_commission_per_lot,
+                    slippage=current_settings.risk_slippage_points,
+                    include_spread_in_sizing=True,
                 )
                 try:
                     res = self._signal_worker.process(request, session)
@@ -329,14 +386,24 @@ class MarketDataProcess:
                             event_repo.record_signal_correlation(
                                 signal_id=res.signal.id,
                                 technical_score=conf_score or 75,
-                                fundamental_score=latest_sent.net_score if latest_sent else 0,
-                                news_risk_score=news_risk_info.risk_score if news_risk_info else 0,
+                                fundamental_score=latest_sent.net_score
+                                if latest_sent
+                                else 0,
+                                news_risk_score=news_risk_info.risk_score
+                                if news_risk_info
+                                else 0,
                                 alignment_status=(
                                     "ALIGNED"
                                     if latest_sent
                                     and (
-                                        (res.signal.direction == "BUY" and "BULLISH" in latest_sent.current_bias)
-                                        or (res.signal.direction == "SELL" and "BEARISH" in latest_sent.current_bias)
+                                        (
+                                            res.signal.direction == "BUY"
+                                            and "BULLISH" in latest_sent.current_bias
+                                        )
+                                        or (
+                                            res.signal.direction == "SELL"
+                                            and "BEARISH" in latest_sent.current_bias
+                                        )
                                     )
                                     else "NEUTRAL_NEWS"
                                 ),
@@ -345,13 +412,13 @@ class MarketDataProcess:
                                 notes=f"Evaluated with news status {eval_news_status}",
                             )
                         except Exception as corr_err:
-                            logger.warning("Could not record news signal correlation: %s", corr_err)
+                            logger.warning(
+                                "Could not record news signal correlation: %s", corr_err
+                            )
 
                     results.append(res)
                 except Exception:
-                    logger.exception(
-                        "signal evaluation error for %s", canonical_symbol
-                    )
+                    logger.exception("signal evaluation error for %s", canonical_symbol)
 
         return results
 
@@ -361,7 +428,7 @@ class MarketDataProcess:
         current = now or datetime.now(UTC).replace(microsecond=0)
         if current.tzinfo is None or current.utcoffset() != UTC.utcoffset(None):
             raise ValueError("now must be timezone-aware UTC")
-        # Use a 2.5x calendar window to guarantee enough trading bars across weekends and breaks
+        # Use a 2.5x calendar window to guarantee enough trading bars across weekends
         start = current - interval * int(self._lookback_candles * 2.5)
         failures: list[str] = []
         collected = 0
@@ -413,7 +480,9 @@ class MarketDataProcess:
                 if simulated:
                     logger.info("persisted %d simulated signal outcomes", simulated)
                 try:
-                    imported = sync_closed_mt5_trades(session, self._gateway, now=current)
+                    imported = sync_closed_mt5_trades(
+                        session, self._gateway, now=current
+                    )
                     if imported:
                         logger.info("imported %d matched MT5 closed trades", imported)
                 except Exception:
@@ -423,7 +492,9 @@ class MarketDataProcess:
                         bid_val: Decimal | None = None
                         ask_val: Decimal | None = None
                         try:
-                            tick = self._gateway.get_tick(self._mapper.resolve("XAUUSD"))
+                            tick = self._gateway.get_tick(
+                                self._mapper.resolve("XAUUSD")
+                            )
                             bid_val = Decimal(str(tick.bid))
                             ask_val = Decimal(str(tick.ask))
                         except Exception:
@@ -435,7 +506,10 @@ class MarketDataProcess:
                             now=current,
                         )
                         if sent_lifecycle:
-                            logger.info("dispatched %d trade lifecycle Telegram notifications", sent_lifecycle)
+                            logger.info(
+                                "dispatched %d trade lifecycle Telegram notifications",
+                                sent_lifecycle,
+                            )
                     except Exception:
                         logger.exception("trade lifecycle Telegram notification failed")
                 if self._notification_scheduler is not None:
@@ -444,7 +518,9 @@ class MarketDataProcess:
                             session, now=current
                         )
                         if sent_reports:
-                            logger.info("dispatched %d scheduled Telegram reports", sent_reports)
+                            logger.info(
+                                "dispatched %d scheduled Telegram reports", sent_reports
+                            )
                     except Exception:
                         logger.exception("scheduled Telegram report dispatch failed")
         return collected
@@ -491,11 +567,40 @@ def build_process(settings: Settings | None = None) -> MarketDataProcess:
             base_url=current.nvidia_base_url,
             timeout_seconds=current.ai_timeout_seconds,
         )
+        fallback_provider: BaseAIProvider | None = None
+        if current.ai_fallback_enabled:
+            fb_name = current.ai_fallback_provider.strip().lower()
+            if fb_name == "openai" and current.openai_api_key is not None:
+                fallback_provider = GPTClient(
+                    current.openai_api_key,
+                    model=current.openai_fallback_model or "gpt-4o-mini",
+                    timeout_seconds=current.ai_timeout_seconds,
+                )
+            elif fb_name == "anthropic" and current.anthropic_api_key is not None:
+                fallback_provider = ClaudeClient(
+                    current.anthropic_api_key,
+                    model="claude-3-5-sonnet-latest",
+                )
+            elif fb_name == "gemini" and current.gemini_api_key is not None:
+                fallback_provider = GeminiClient(
+                    current.gemini_api_key,
+                    timeout_seconds=current.ai_timeout_seconds,
+                )
+        fallback_manager = (
+            FallbackManager(
+                fallback_provider=fallback_provider,
+                enabled=current.ai_fallback_enabled,
+            )
+            if fallback_provider is not None
+            else None
+        )
         ai_orchestrator = AIOrchestrator(
             (analyst_a, analyst_b),
             timeout_seconds=current.ai_timeout_seconds,
             max_retries=current.ai_max_retries,
             retry_delay_seconds=current.ai_retry_delay_seconds,
+            audit_service=AIAuditService(),
+            fallback_manager=fallback_manager,
         )
 
     notification_service: SignalNotificationService | None = None
@@ -529,6 +634,12 @@ def build_process(settings: Settings | None = None) -> MarketDataProcess:
         strategy_engine,
         risk_engine,
         ai_orchestrator=ai_orchestrator,
+        consensus_persistence=ConsensusPersistenceService(
+            ConsensusEngine(
+                require_two_analyses=current.ai_require_two_analyses,
+                allow_single_model=current.ai_allow_single_model,
+            )
+        ),
         notification_service=notification_service,
         telegram_chat_ids=chat_ids,
     )
