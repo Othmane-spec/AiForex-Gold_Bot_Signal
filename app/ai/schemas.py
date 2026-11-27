@@ -17,7 +17,14 @@ class EntryZone(BaseModel):
     @field_validator("min", "max", mode="before")
     @classmethod
     def _sanitize(cls, v: object) -> object:
-        if isinstance(v, str) and v.strip().upper() in {"N/A", "NA", "NONE", "NULL", "-", ""}:
+        if isinstance(v, str) and v.strip().upper() in {
+            "N/A",
+            "NA",
+            "NONE",
+            "NULL",
+            "-",
+            "",
+        }:
             return Decimal("0.0")
         if v is None:
             return Decimal("0.0")
@@ -61,7 +68,14 @@ class AIResponseSchema(BaseModel):
     @field_validator("stop_loss", "take_profit", mode="before")
     @classmethod
     def _sanitize_level(cls, v: object) -> object:
-        if isinstance(v, str) and v.strip().upper() in {"N/A", "NA", "NONE", "NULL", "-", ""}:
+        if isinstance(v, str) and v.strip().upper() in {
+            "N/A",
+            "NA",
+            "NONE",
+            "NULL",
+            "-",
+            "",
+        }:
             return Decimal("0.0")
         if v is None:
             return Decimal("0.0")
