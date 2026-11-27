@@ -1,14 +1,13 @@
 """Strategy 1: EMA Pullback + Trend Following."""
 
 from decimal import Decimal
-import pandas as pd
 
 from app.analysis.ta_engine import MarketAnalysis
 from app.strategies.base_strategy import StrategyContext, StrategyDecision
 
 
 class EMAPullbackStrategy:
-    """Trend-following pullback strategy on EMA 20/50 with multi-timeframe confirmation."""
+    """Trend-following pullback strategy on EMA 20/50 with MTF confirmation."""
 
     name = "EMA_PULLBACK"
     version = "2.0.0"
@@ -22,7 +21,9 @@ class EMAPullbackStrategy:
 
         # 1. Filter out incompatible regimes
         if analysis.h1_regime.regime in {"RANGING", "HIGH_VOLATILITY", "UNCERTAIN"}:
-            return self._no_trade(context, f"incompatible H1 regime: {analysis.h1_regime.regime}")
+            return self._no_trade(
+                context, f"incompatible H1 regime: {analysis.h1_regime.regime}"
+            )
 
         # 2. Check BUY setup
         if self._is_buy_setup(analysis):
@@ -35,7 +36,7 @@ class EMAPullbackStrategy:
         return self._no_trade(context, "EMA pullback or momentum conditions not met")
 
     def _is_buy_setup(self, analysis: MarketAnalysis) -> bool:
-        """H1 bullish trend & M15 pullback to EMA 20 or EMA 50 with bullish confirmation."""
+        """H1 bullish trend & M15 pullback to EMA 20/50 with bullish confirmation."""
         # H1 conditions
         h1_ind = analysis.h1_indicators
         h1_close = float(h1_ind["close"].iloc[-1])
@@ -55,14 +56,20 @@ class EMAPullbackStrategy:
         m15_close = float(m15_ind["close"].iloc[-1])
         m15_low = float(m15_ind["low"].iloc[-1])
         m15_open = float(m15_ind["open"].iloc[-1])
-        m15_ema20 = float(m15_ind["ema_20"].iloc[-1]) if "ema_20" in m15_ind else m15_close
+        m15_ema20 = (
+            float(m15_ind["ema_20"].iloc[-1]) if "ema_20" in m15_ind else m15_close
+        )
         m15_ema50 = float(m15_ind["ema_50"].iloc[-1])
         atr_14 = float(m15_ind["atr_14"].iloc[-1])
         rsi_14 = float(m15_ind["rsi_14"].iloc[-1])
 
         # Price retraces towards EMA 20 or EMA 50 (within 0.75 * ATR)
-        near_ema20 = abs(m15_low - m15_ema20) <= 0.75 * atr_14 or (m15_low <= m15_ema20 and m15_close >= m15_ema20)
-        near_ema50 = abs(m15_low - m15_ema50) <= 0.75 * atr_14 or (m15_low <= m15_ema50 and m15_close >= m15_ema50)
+        near_ema20 = abs(m15_low - m15_ema20) <= 0.75 * atr_14 or (
+            m15_low <= m15_ema20 and m15_close >= m15_ema20
+        )
+        near_ema50 = abs(m15_low - m15_ema50) <= 0.75 * atr_14 or (
+            m15_low <= m15_ema50 and m15_close >= m15_ema50
+        )
         pullback_detected = near_ema20 or near_ema50
 
         # RSI momentum confirmation (> 42)
@@ -74,7 +81,7 @@ class EMAPullbackStrategy:
         return bool(pullback_detected and rsi_confirmed and bullish_candle)
 
     def _is_sell_setup(self, analysis: MarketAnalysis) -> bool:
-        """H1 bearish trend & M15 pullback to EMA 20 or EMA 50 with bearish confirmation."""
+        """H1 bearish trend & M15 pullback to EMA 20/50 with bearish confirmation."""
         # H1 conditions
         h1_ind = analysis.h1_indicators
         h1_close = float(h1_ind["close"].iloc[-1])
@@ -94,14 +101,20 @@ class EMAPullbackStrategy:
         m15_close = float(m15_ind["close"].iloc[-1])
         m15_high = float(m15_ind["high"].iloc[-1])
         m15_open = float(m15_ind["open"].iloc[-1])
-        m15_ema20 = float(m15_ind["ema_20"].iloc[-1]) if "ema_20" in m15_ind else m15_close
+        m15_ema20 = (
+            float(m15_ind["ema_20"].iloc[-1]) if "ema_20" in m15_ind else m15_close
+        )
         m15_ema50 = float(m15_ind["ema_50"].iloc[-1])
         atr_14 = float(m15_ind["atr_14"].iloc[-1])
         rsi_14 = float(m15_ind["rsi_14"].iloc[-1])
 
         # Price retraces towards EMA 20 or EMA 50
-        near_ema20 = abs(m15_high - m15_ema20) <= 0.75 * atr_14 or (m15_high >= m15_ema20 and m15_close <= m15_ema20)
-        near_ema50 = abs(m15_high - m15_ema50) <= 0.75 * atr_14 or (m15_high >= m15_ema50 and m15_close <= m15_ema50)
+        near_ema20 = abs(m15_high - m15_ema20) <= 0.75 * atr_14 or (
+            m15_high >= m15_ema20 and m15_close <= m15_ema20
+        )
+        near_ema50 = abs(m15_high - m15_ema50) <= 0.75 * atr_14 or (
+            m15_high >= m15_ema50 and m15_close <= m15_ema50
+        )
         pullback_detected = near_ema20 or near_ema50
 
         # RSI momentum confirmation (< 58)
@@ -131,7 +144,9 @@ class EMAPullbackStrategy:
             risk = entry_exec - stop_loss
             if risk <= Decimal("0"):
                 return self._no_trade(context, "invalid BUY risk distance")
-            take_profit = entry_exec + risk * max(Decimal("2.0"), context.min_risk_reward)
+            take_profit = entry_exec + risk * max(
+                Decimal("2.0"), context.min_risk_reward
+            )
             rr = (take_profit - entry_exec) / risk
 
             return StrategyDecision(
@@ -162,14 +177,16 @@ class EMAPullbackStrategy:
             risk = stop_loss - entry_exec
             if risk <= Decimal("0"):
                 return self._no_trade(context, "invalid SELL risk distance")
-            take_profit = entry_exec - risk * max(Decimal("2.0"), context.min_risk_reward)
+            take_profit = entry_exec - risk * max(
+                Decimal("2.0"), context.min_risk_reward
+            )
             rr = (entry_exec - take_profit) / risk
 
             return StrategyDecision(
                 decision="SELL",
                 symbol=context.symbol,
                 direction="SELL",
-                reason="H1 bearish trend, M15 EMA pullback, and confirmation candle aligned",
+                reason=("H1 bearish trend, M15 EMA pullback, and confirmation aligned"),
                 entry_min=Decimal(str(context.bid)),
                 entry_max=Decimal(str(context.ask)),
                 stop_loss=round(stop_loss, 5),
@@ -187,7 +204,11 @@ class EMAPullbackStrategy:
 
     def _fallback_context_evaluate(self, context: StrategyContext) -> StrategyDecision:
         """Evaluate when only standard StrategyContext is present (compatibility)."""
-        if context.h1_structure.trend == "BULLISH" and context.m15_pullback and context.bullish_confirmation:
+        if (
+            context.h1_structure.trend == "BULLISH"
+            and context.m15_pullback
+            and context.bullish_confirmation
+        ):
             swing_low = context.m15_structure.swing_low
             if swing_low is None:
                 return self._no_trade(context, "missing structural stop level")
@@ -196,7 +217,9 @@ class EMAPullbackStrategy:
             risk = entry_exec - stop_loss
             if risk <= Decimal("0"):
                 return self._no_trade(context, "invalid stop loss distance")
-            take_profit = entry_exec + risk * max(Decimal("2.0"), context.min_risk_reward)
+            take_profit = entry_exec + risk * max(
+                Decimal("2.0"), context.min_risk_reward
+            )
             return StrategyDecision(
                 decision="BUY",
                 symbol=context.symbol,
@@ -209,7 +232,11 @@ class EMAPullbackStrategy:
                 risk_reward=round((take_profit - entry_exec) / risk, 2),
                 strategy_name=self.name,
             )
-        elif context.h1_structure.trend == "BEARISH" and context.m15_pullback and context.bearish_confirmation:
+        elif (
+            context.h1_structure.trend == "BEARISH"
+            and context.m15_pullback
+            and context.bearish_confirmation
+        ):
             swing_high = context.m15_structure.swing_high
             if swing_high is None:
                 return self._no_trade(context, "missing structural stop level")
@@ -218,7 +245,9 @@ class EMAPullbackStrategy:
             risk = stop_loss - entry_exec
             if risk <= Decimal("0"):
                 return self._no_trade(context, "invalid stop loss distance")
-            take_profit = entry_exec - risk * max(Decimal("2.0"), context.min_risk_reward)
+            take_profit = entry_exec - risk * max(
+                Decimal("2.0"), context.min_risk_reward
+            )
             return StrategyDecision(
                 decision="SELL",
                 symbol=context.symbol,
