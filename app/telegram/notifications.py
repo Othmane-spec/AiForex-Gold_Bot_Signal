@@ -27,12 +27,14 @@ class TelegramDeliveryError(RuntimeError):
 class TelegramSender(Protocol):
     """Minimal message sender boundary."""
 
-    def send_message(self, chat_id: int, text: str, buttons: tuple[str, ...]) -> None:
+    def send_message(
+        self, chat_id: int, text: str, buttons: tuple[str, ...]
+    ) -> int | None:
         """Send a message with callback action identifiers."""
 
 
 class HttpTelegramSender:
-    """Telegram Bot HTTP API sender supporting HTML formatting, inline buttons, and photo branding."""
+    """Telegram Bot HTTP API sender with HTML formatting, buttons, and branding."""
 
     def __init__(self, bot_token: Any) -> None:
         token_val = (
@@ -81,15 +83,21 @@ class HttpTelegramSender:
                 return None
         except urllib.error.HTTPError as exc:
             body_bytes = exc.read()
-            body_text = body_bytes.decode("utf-8", errors="replace") if body_bytes else ""
+            body_text = (
+                body_bytes.decode("utf-8", errors="replace") if body_bytes else ""
+            )
             if exc.code == 429:
                 retry_after = 1.0
                 try:
                     parsed = json.loads(body_text)
-                    retry_after = float(parsed.get("parameters", {}).get("retry_after", 1.0))
+                    retry_after = float(
+                        parsed.get("parameters", {}).get("retry_after", 1.0)
+                    )
                 except Exception:
                     pass
-                raise TelegramRateLimitError(retry_after, f"telegram 429: {body_text}") from exc
+                raise TelegramRateLimitError(
+                    retry_after, f"telegram 429: {body_text}"
+                ) from exc
             raise RuntimeError(f"telegram api error {exc.code}: {body_text}") from exc
 
     def send_message(
@@ -151,19 +159,20 @@ class HttpTelegramSender:
                     f"--{boundary}\r\n"
                     f'Content-Disposition: form-data; name="{name}"\r\n\r\n'
                     f"{value}\r\n"
-                ).encode("utf-8")
+                ).encode()
             )
         photo_bytes = photo_path.read_bytes()
         parts.append(
             (
                 f"--{boundary}\r\n"
-                f'Content-Disposition: form-data; name="photo"; filename="{photo_path.name}"\r\n'
+                f'Content-Disposition: form-data; name="photo"; '
+                f'filename="{photo_path.name}"\r\n'
                 f"Content-Type: {mime_type}\r\n\r\n"
-            ).encode("utf-8")
+            ).encode()
             + photo_bytes
             + b"\r\n"
         )
-        parts.append(f"--{boundary}--\r\n".encode("utf-8"))
+        parts.append(f"--{boundary}--\r\n".encode())
         body = b"".join(parts)
 
         req = urllib.request.Request(
@@ -207,13 +216,16 @@ class SignalNotificationService:
         *,
         session: Any | None = None,
     ) -> int | None:
-        """Send a complete signal to an authorized user with bounded retries and persist message_id."""
+        """Send a complete signal to an authorized user and persist message_id."""
         self._authorization.require_authorized(chat_id)
         text = self._formatter.format_new_signal(signal)
         buttons: tuple[str, ...] = ()
 
         if session is not None:
-            from app.telegram.delivery import NotificationDeliveryManager, NotificationTask
+            from app.telegram.delivery import (
+                NotificationDeliveryManager,
+                NotificationTask,
+            )
 
             manager = NotificationDeliveryManager(
                 self._sender,
@@ -239,7 +251,11 @@ class SignalNotificationService:
                 raise TelegramDeliveryError(
                     f"failed to deliver signal {signal.signal_id} to chat {chat_id}"
                 )
-            return manager.get_original_signal_message_id(session, signal.id if hasattr(signal, "id") else signal.signal_id, chat_id)
+            return manager.get_original_signal_message_id(
+                session,
+                signal.id if hasattr(signal, "id") else signal.signal_id,
+                chat_id,
+            )
 
         last_error: Exception | None = None
         for attempt in range(1, self._retries + 2):
@@ -255,12 +271,15 @@ class SignalNotificationService:
             except TelegramRateLimitError as exc:
                 last_error = exc
                 if attempt <= self._retries:
-                    self._sleeper(max(exc.retry_after_seconds, self._retry_delay_seconds))
+                    self._sleeper(
+                        max(exc.retry_after_seconds, self._retry_delay_seconds)
+                    )
             except Exception as exc:
                 last_error = exc
                 if attempt <= self._retries:
                     logger.warning(
-                        "Telegram send_signal attempt %d/%d failed: %s; retrying in %ss",
+                        "Telegram send_signal attempt %d/%d failed: %s; "
+                        "retrying in %ss",
                         attempt,
                         self._retries + 1,
                         exc,
@@ -275,7 +294,8 @@ class SignalNotificationService:
             self._retries + 1,
         )
         raise TelegramDeliveryError(
-            f"failed to deliver signal {signal.signal_id} to chat {chat_id}: {last_error}"
+            f"failed to deliver signal {signal.signal_id} "
+            f"to chat {chat_id}: {last_error}"
         ) from last_error
 
 
@@ -315,8 +335,14 @@ class NewsNotificationService:
     ) -> None:
         """Format and dispatch the gold economic news alert."""
         self._authorization.require_authorized(chat_id)
-        impact_icon = "🔴 HIGH" if "HIGH" in impact.upper() else ("🟠 MEDIUM" if "MED" in impact.upper() else "🟡 LOW")
-        status_icon = "⛔ BLOCKED" if "BLOCK" in trading_status.upper() else "⚠️ RESTRICTED"
+        impact_icon = (
+            "🔴 HIGH"
+            if "HIGH" in impact.upper()
+            else ("🟠 MEDIUM" if "MED" in impact.upper() else "🟡 LOW")
+        )
+        status_icon = (
+            "⛔ BLOCKED" if "BLOCK" in trading_status.upper() else "⚠️ RESTRICTED"
+        )
         text = (
             "🚨 <b>XAU/USD ECONOMIC NEWS ALERT</b>\n\n"
             f"Event: <b>{event_title}</b>\n"
@@ -346,16 +372,18 @@ class NewsNotificationService:
         spread: str = "Normal",
         volatility_status: str = "STABILIZED",
     ) -> None:
-        """Notify that market stabilization checks have passed and trading is resumed."""
+        """Notify that market stabilization passed and trading is resumed."""
         self._authorization.require_authorized(chat_id)
+        actual_line = (
+            f"Actual: {actual} (Forecast: {forecast or 'N/A'}, "
+            f"Previous: {previous or 'N/A'})\n"
+            if actual
+            else ""
+        )
         text = (
             "✅ <b>XAU/USD TRADING RESUMED</b>\n\n"
             f"Event Passed: <b>{event_title}</b>\n"
-            + (
-                f"Actual: {actual} (Forecast: {forecast or 'N/A'}, Previous: {previous or 'N/A'})\n"
-                if actual
-                else ""
-            )
+            + actual_line
             + f"Macro Impact: {macro_impact}\n\n"
             f"Gold Fundamental Bias: <b>{fundamental_bias}</b>\n"
             f"Market Volatility: {volatility_status} (Spread: {spread})\n"
@@ -376,7 +404,9 @@ class NewsNotificationService:
     ) -> None:
         """Notify when aggregate fundamental outlook for Gold shifts."""
         self._authorization.require_authorized(chat_id)
-        icon = "🟢" if "BULLISH" in new_bias else ("🔴" if "BEARISH" in new_bias else "⚪")
+        icon = (
+            "🟢" if "BULLISH" in new_bias else ("🔴" if "BEARISH" in new_bias else "⚪")
+        )
         text = (
             f"📊 <b>XAU/USD FUNDAMENTAL BIAS UPDATE</b>\n\n"
             f"Shift: {old_bias} ➔ {icon} <b>{new_bias}</b>\n"
