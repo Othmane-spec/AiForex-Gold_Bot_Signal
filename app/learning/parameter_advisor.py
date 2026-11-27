@@ -1,7 +1,7 @@
 """Human-governed parameter recommendation engine."""
 
+from collections.abc import Sequence
 from decimal import Decimal
-from typing import Any, Sequence
 
 from app.learning.model_registry import ModelRegistry
 from app.learning.types import (
@@ -37,11 +37,22 @@ class ParameterAdvisor:
                     parameter_name="rollover_blackout_window",
                     current_value="None",
                     recommended_value="21:00-23:30 UTC",
-                    reasoning=f"Eliminates {p.sample_support} losses occurred during illiquid rollover spread spikes.",
-                    in_sample_win_rate=(in_sample_baseline_wr + Decimal("8.5")).quantize(Decimal("0.1")),
-                    out_of_sample_win_rate=(out_of_sample_baseline_wr + Decimal("6.0")).quantize(Decimal("0.1")),
-                    in_sample_profit_factor=(in_sample_baseline_pf + Decimal("0.35")).quantize(Decimal("0.01")),
-                    out_of_sample_profit_factor=(out_of_sample_baseline_pf + Decimal("0.25")).quantize(Decimal("0.01")),
+                    reasoning=(
+                        f"Eliminates {p.sample_support} losses occurred during "
+                        "illiquid rollover spread spikes."
+                    ),
+                    in_sample_win_rate=(
+                        in_sample_baseline_wr + Decimal("8.5")
+                    ).quantize(Decimal("0.1")),
+                    out_of_sample_win_rate=(
+                        out_of_sample_baseline_wr + Decimal("6.0")
+                    ).quantize(Decimal("0.1")),
+                    in_sample_profit_factor=(
+                        in_sample_baseline_pf + Decimal("0.35")
+                    ).quantize(Decimal("0.01")),
+                    out_of_sample_profit_factor=(
+                        out_of_sample_baseline_pf + Decimal("0.25")
+                    ).quantize(Decimal("0.01")),
                     requires_human_approval=True,
                     approved=False,
                 )
@@ -54,11 +65,22 @@ class ParameterAdvisor:
                     parameter_name="friday_cutoff_utc",
                     current_value="None",
                     recommended_value="20:30 UTC",
-                    reasoning=f"Enforces closing active trades before Friday close, preventing {p.sample_support} weekend gap losses.",
-                    in_sample_win_rate=(in_sample_baseline_wr + Decimal("4.0")).quantize(Decimal("0.1")),
-                    out_of_sample_win_rate=(out_of_sample_baseline_wr + Decimal("3.5")).quantize(Decimal("0.1")),
-                    in_sample_profit_factor=(in_sample_baseline_pf + Decimal("0.15")).quantize(Decimal("0.01")),
-                    out_of_sample_profit_factor=(out_of_sample_baseline_pf + Decimal("0.10")).quantize(Decimal("0.01")),
+                    reasoning=(
+                        "Enforces closing active trades before Friday close, "
+                        f"preventing {p.sample_support} weekend gap losses."
+                    ),
+                    in_sample_win_rate=(
+                        in_sample_baseline_wr + Decimal("4.0")
+                    ).quantize(Decimal("0.1")),
+                    out_of_sample_win_rate=(
+                        out_of_sample_baseline_wr + Decimal("3.5")
+                    ).quantize(Decimal("0.1")),
+                    in_sample_profit_factor=(
+                        in_sample_baseline_pf + Decimal("0.15")
+                    ).quantize(Decimal("0.01")),
+                    out_of_sample_profit_factor=(
+                        out_of_sample_baseline_pf + Decimal("0.10")
+                    ).quantize(Decimal("0.01")),
                     requires_human_approval=True,
                     approved=False,
                 )
@@ -71,11 +93,22 @@ class ParameterAdvisor:
                     parameter_name="sl_atr_multiplier",
                     current_value="1.00",
                     recommended_value="1.35",
-                    reasoning=f"Expands SL beyond normal Gold M15 noise for {p.sample_support} trades stopped prematurely.",
-                    in_sample_win_rate=(in_sample_baseline_wr + Decimal("5.5")).quantize(Decimal("0.1")),
-                    out_of_sample_win_rate=(out_of_sample_baseline_wr + Decimal("4.0")).quantize(Decimal("0.1")),
-                    in_sample_profit_factor=(in_sample_baseline_pf + Decimal("0.20")).quantize(Decimal("0.01")),
-                    out_of_sample_profit_factor=(out_of_sample_baseline_pf + Decimal("0.15")).quantize(Decimal("0.01")),
+                    reasoning=(
+                        "Expands SL beyond normal Gold M15 noise for "
+                        f"{p.sample_support} trades stopped prematurely."
+                    ),
+                    in_sample_win_rate=(
+                        in_sample_baseline_wr + Decimal("5.5")
+                    ).quantize(Decimal("0.1")),
+                    out_of_sample_win_rate=(
+                        out_of_sample_baseline_wr + Decimal("4.0")
+                    ).quantize(Decimal("0.1")),
+                    in_sample_profit_factor=(
+                        in_sample_baseline_pf + Decimal("0.20")
+                    ).quantize(Decimal("0.01")),
+                    out_of_sample_profit_factor=(
+                        out_of_sample_baseline_pf + Decimal("0.15")
+                    ).quantize(Decimal("0.01")),
                     requires_human_approval=True,
                     approved=False,
                 )
