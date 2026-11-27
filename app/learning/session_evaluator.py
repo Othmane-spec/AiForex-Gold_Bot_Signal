@@ -1,8 +1,8 @@
 """Human-governed performance metrics segmented by session and strategy."""
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Iterable
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,24 +78,20 @@ class SessionPerformanceEvaluator:
                     recommendation=(
                         None
                         if len(bucket) >= self.minimum_sample_size
-                        else "Collect at least 30 closed trades before changing parameters."
+                        else ("Collect at least 30 closed trades before tuning.")
                     ),
                 )
             )
         return tuple(reports)
 
     @staticmethod
-    def _rate(
-        trades: list[SessionTradeOutcome], field_name: str
-    ) -> Decimal:
+    def _rate(trades: list[SessionTradeOutcome], field_name: str) -> Decimal:
         return Decimal(sum(getattr(trade, field_name) for trade in trades)) / Decimal(
             len(trades)
         )
 
     @staticmethod
-    def _average(
-        trades: list[SessionTradeOutcome], field_name: str
-    ) -> Decimal:
+    def _average(trades: list[SessionTradeOutcome], field_name: str) -> Decimal:
         return sum(
             (getattr(trade, field_name) for trade in trades), Decimal("0")
         ) / Decimal(len(trades))
