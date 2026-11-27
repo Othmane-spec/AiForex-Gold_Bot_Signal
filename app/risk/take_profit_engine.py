@@ -52,16 +52,24 @@ class AdvancedTakeProfitEngine:
             raise ValueError("entry and stop loss must differ")
 
         sign = Decimal("1") if normalized_direction == "BUY" else Decimal("-1")
-        tp1 = self._select_target(entry, sign, risk, tp1_structure, Decimal("0.9"), Decimal("1.2"))
-        tp2 = self._select_target(entry, sign, risk, tp2_structure, Decimal("1.8"), Decimal("2.5"))
-        tp3 = self._select_optional_target(entry + sign * risk * Decimal("3"), entry, sign, tp3_structure)
+        tp1 = self._select_target(
+            entry, sign, risk, tp1_structure, Decimal("0.9"), Decimal("1.2")
+        )
+        tp2 = self._select_target(
+            entry, sign, risk, tp2_structure, Decimal("1.8"), Decimal("2.5")
+        )
+        tp3 = self._select_optional_target(
+            entry + sign * risk * Decimal("3"), entry, sign, tp3_structure
+        )
         rr1 = abs(tp1 - entry) / risk
         rr2 = abs(tp2 - entry) / risk
         rr3 = abs(tp3 - entry) / risk if tp3 is not None else None
         notes = (
             "TP1: close 40% and evaluate breakeven protection.",
             "TP2: close 35% and trail the stop behind recent M15 swings.",
-            "TP3: close the remaining 25%." if tp3 is not None else "No TP3: no supporting structure was provided.",
+            "TP3: close the remaining 25%."
+            if tp3 is not None
+            else "No TP3: no supporting structure was provided.",
         )
         return TakeProfitPlan(
             take_profit_1=tp1,
@@ -85,7 +93,9 @@ class AdvancedTakeProfitEngine:
         minimum_rr: Decimal,
         maximum_rr: Decimal,
     ) -> Decimal:
-        theoretical = entry + sign * (risk if maximum_rr < Decimal("1.5") else risk * Decimal("2"))
+        theoretical = entry + sign * (
+            risk if maximum_rr < Decimal("1.5") else risk * Decimal("2")
+        )
         if structure is None:
             return theoretical
         distance = (structure - entry) * sign
@@ -100,6 +110,9 @@ class AdvancedTakeProfitEngine:
         sign: Decimal,
         structure: Decimal | None,
     ) -> Decimal | None:
-        if structure is None or (structure - entry) * sign < (theoretical - entry) * sign:
+        if (
+            structure is None
+            or (structure - entry) * sign < (theoretical - entry) * sign
+        ):
             return None
         return structure
