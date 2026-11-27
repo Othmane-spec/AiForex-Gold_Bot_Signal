@@ -20,7 +20,9 @@ SEPARATOR = "━━━━━━━━━━━━━━━━━━"
 class TelegramMessageFormatter:
     """Format all XAUUSD Telegram notifications with consistent HTML branding."""
 
-    def __init__(self, timezone_name: str = "Africa/Casablanca", language: str = "en") -> None:
+    def __init__(
+        self, timezone_name: str = "Africa/Casablanca", language: str = "en"
+    ) -> None:
         self._timezone_name = timezone_name
         self._language = language.lower().strip() or "en"
 
@@ -101,7 +103,7 @@ class TelegramMessageFormatter:
         )
 
     def format_trade_progress(self, event: TradeProgressEvent) -> str:
-        """Format milestone events (TP1/TP2/TP3, Break-Even, SL Modified, Partial Close)."""
+        """Format milestone events (TP1/TP2/TP3, BE, SL Modified, Partial Close)."""
         label_map = {
             "TP1_REACHED": "🎯 TAKE PROFIT 1 REACHED",
             "TP2_REACHED": "🎯 TAKE PROFIT 2 REACHED",
@@ -111,7 +113,9 @@ class TelegramMessageFormatter:
             "PARTIAL_CLOSE": "✂️ POSITION PARTIALLY CLOSED",
             "SL_REACHED": "🛑 STOP LOSS REACHED",
         }
-        headline = label_map.get(event.event_label.upper(), f"📌 {escape(event.event_label)}")
+        headline = label_map.get(
+            event.event_label.upper(), f"📌 {escape(event.event_label)}"
+        )
         targets_text = (
             ", ".join(escape(t) for t in event.remaining_targets)
             if event.remaining_targets
@@ -163,10 +167,18 @@ class TelegramMessageFormatter:
         else:
             day_status = "FLAT / BREAK-EVEN DAY"
 
+        tz_escaped = escape(report.timezone_name)
+        profit_pips = escape(format_pips(report.total_profit_pips))
+        loss_pips = escape(format_pips(-abs(report.total_loss_pips)))
+        net_pips = escape(format_pips(report.net_pips))
+        pnl_text = escape(format_currency(report.financial_pnl))
+        best_pips = escape(format_pips(report.best_trade_pips))
+        worst_pips = escape(format_pips(report.worst_trade_pips))
+
         return (
             f"📊 <b>DAILY TRADING REPORT</b>\n\n"
             f"🥇 <b>XAUUSD – Daily Summary</b>\n\n"
-            f"📅 Date: {report.report_date.isoformat()} ({escape(report.timezone_name)})\n\n"
+            f"📅 Date: {report.report_date.isoformat()} ({tz_escaped})\n\n"
             f"{SEPARATOR}\n\n"
             f"<b>📈 PERFORMANCE</b>\n\n"
             f"✅ Winning Trades: <b>{report.winning_trades}</b>\n"
@@ -174,15 +186,15 @@ class TelegramMessageFormatter:
             f"⚖️ Break-even: <b>{report.break_even_trades}</b>\n\n"
             f"📊 Total Trades: <b>{report.total_trades}</b>\n\n"
             f"<b>💰 NET PERFORMANCE</b>\n\n"
-            f"🟢 Total Profit: <b>{escape(format_pips(report.total_profit_pips))} PIPS</b>\n"
-            f"🔴 Total Loss: <b>{escape(format_pips(-abs(report.total_loss_pips)))} PIPS</b>\n"
-            f"🏆 Net Result: <b>{escape(format_pips(report.net_pips))} PIPS</b>\n\n"
+            f"🟢 Total Profit: <b>{profit_pips} PIPS</b>\n"
+            f"🔴 Total Loss: <b>{loss_pips} PIPS</b>\n"
+            f"🏆 Net Result: <b>{net_pips} PIPS</b>\n\n"
             f"📈 Win Rate: <b>{report.win_rate:.2f}%</b>\n"
             f"⚖️ Average Risk/Reward: <b>1:{report.average_rr:.2f}</b>\n"
-            f"💵 Financial P/L: <b>{escape(format_currency(report.financial_pnl))}</b>\n\n"
+            f"💵 Financial P/L: <b>{pnl_text}</b>\n\n"
             f"{SEPARATOR}\n\n"
-            f"🏆 <b>BEST TRADE</b>\n{escape(format_pips(report.best_trade_pips))} PIPS\n\n"
-            f"📉 <b>WORST TRADE</b>\n{escape(format_pips(report.worst_trade_pips))} PIPS\n\n"
+            f"🏆 <b>BEST TRADE</b>\n{best_pips} PIPS\n\n"
+            f"📉 <b>WORST TRADE</b>\n{worst_pips} PIPS\n\n"
             f"<b>🤖 AI PERFORMANCE</b>\n"
             f"Signals Generated: {report.signals_generated}\n"
             f"Signals Approved: {report.signals_approved}\n"
@@ -199,10 +211,20 @@ class TelegramMessageFormatter:
         else:
             week_status = "BREAK-EVEN"
 
+        period = f"{report.start_date.isoformat()} – {report.end_date.isoformat()}"
+        gross_profit = escape(format_pips(report.gross_profit_pips))
+        gross_loss = escape(format_pips(-abs(report.gross_loss_pips)))
+        net_pips = escape(format_pips(report.net_pips))
+        pnl_text = escape(format_currency(report.financial_pnl))
+        avg_profit = escape(format_pips(report.avg_profit_pips))
+        avg_loss = escape(format_pips(-abs(report.avg_loss_pips)))
+        best_pips = escape(format_pips(report.best_trade_pips))
+        worst_pips = escape(format_pips(report.worst_trade_pips))
+
         return (
             f"🏆 <b>WEEKLY TRADING REPORT</b>\n\n"
             f"🥇 <b>XAUUSD – Weekly Performance</b>\n\n"
-            f"📅 Period: {report.start_date.isoformat()} – {report.end_date.isoformat()}\n\n"
+            f"📅 Period: {period}\n\n"
             f"{SEPARATOR}\n\n"
             f"<b>📊 TRADING STATISTICS</b>\n\n"
             f"Total Trades: <b>{report.total_trades}</b>\n"
@@ -212,16 +234,16 @@ class TelegramMessageFormatter:
             f"📈 Win Rate: <b>{report.win_rate:.2f}%</b>\n\n"
             f"{SEPARATOR}\n\n"
             f"<b>💰 WEEKLY RESULTS</b>\n\n"
-            f"🟢 Gross Profit: <b>{escape(format_pips(report.gross_profit_pips))} PIPS</b>\n"
-            f"🔴 Gross Loss: <b>{escape(format_pips(-abs(report.gross_loss_pips)))} PIPS</b>\n\n"
-            f"🏆 NET RESULT: <b>{escape(format_pips(report.net_pips))} PIPS</b>\n\n"
-            f"💵 Financial P/L: <b>{escape(format_currency(report.financial_pnl))}</b>\n\n"
+            f"🟢 Gross Profit: <b>{gross_profit} PIPS</b>\n"
+            f"🔴 Gross Loss: <b>{gross_loss} PIPS</b>\n\n"
+            f"🏆 NET RESULT: <b>{net_pips} PIPS</b>\n\n"
+            f"💵 Financial P/L: <b>{pnl_text}</b>\n\n"
             f"{SEPARATOR}\n\n"
             f"<b>📊 ADDITIONAL METRICS</b>\n\n"
-            f"Average Profit per Trade: <b>{escape(format_pips(report.avg_profit_pips))} PIPS</b>\n"
-            f"Average Loss per Trade: <b>{escape(format_pips(-abs(report.avg_loss_pips)))} PIPS</b>\n"
-            f"Best Trade: <b>{escape(format_pips(report.best_trade_pips))} PIPS</b>\n"
-            f"Worst Trade: <b>{escape(format_pips(report.worst_trade_pips))} PIPS</b>\n"
+            f"Average Profit per Trade: <b>{avg_profit} PIPS</b>\n"
+            f"Average Loss per Trade: <b>{avg_loss} PIPS</b>\n"
+            f"Best Trade: <b>{best_pips} PIPS</b>\n"
+            f"Worst Trade: <b>{worst_pips} PIPS</b>\n"
             f"Average Risk/Reward: <b>1:{report.average_rr:.2f}</b>\n"
             f"Maximum Drawdown: <b>{report.max_drawdown_pct:.2f}%</b>\n\n"
             f"<b>🤖 AI SYSTEM PERFORMANCE</b>\n\n"
@@ -232,7 +254,9 @@ class TelegramMessageFormatter:
             f"🏆 WEEKLY STATUS: <b>{week_status}</b>"
         )
 
-    def format_test_notification(self, sent_at: datetime, brand_name: str = "XAUUSD Gold Signal Engine") -> str:
+    def format_test_notification(
+        self, sent_at: datetime, brand_name: str = "XAUUSD Gold Signal Engine"
+    ) -> str:
         """Format a test notification triggered from the dashboard."""
         return (
             f"🔔 <b>{escape(brand_name)} – TEST NOTIFICATION</b>\n\n"
