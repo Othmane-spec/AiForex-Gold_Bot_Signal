@@ -84,7 +84,11 @@ class ConfluenceEngine:
         m15_score = 0
         m15_ind = market_analysis.m15_indicators
         rsi_val = float(m15_ind["rsi_14"].iloc[-1]) if "rsi_14" in m15_ind else 50.0
-        macd_hist = float(m15_ind["macd_histogram"].iloc[-1]) if "macd_histogram" in m15_ind else 0.0
+        macd_hist = (
+            float(m15_ind["macd_histogram"].iloc[-1])
+            if "macd_histogram" in m15_ind
+            else 0.0
+        )
 
         if direction == "BUY":
             if rsi_val >= 45.0 and macd_hist >= 0:
@@ -111,7 +115,10 @@ class ConfluenceEngine:
         # 4. Market Structure & SMC Alignment (max 15 pts)
         struct_score = 0
         if direction == "BUY":
-            if market_analysis.m15_structure.bos == "BULLISH" or market_analysis.m15_structure.choch == "BULLISH":
+            if (
+                market_analysis.m15_structure.bos == "BULLISH"
+                or market_analysis.m15_structure.choch == "BULLISH"
+            ):
                 struct_score = 15
                 details.append("Bullish BOS / CHoCH confirmation (+15)")
             elif market_analysis.m15_structure.trend == "BULLISH":
@@ -120,7 +127,10 @@ class ConfluenceEngine:
             else:
                 struct_score = 5
         elif direction == "SELL":
-            if market_analysis.m15_structure.bos == "BEARISH" or market_analysis.m15_structure.choch == "BEARISH":
+            if (
+                market_analysis.m15_structure.bos == "BEARISH"
+                or market_analysis.m15_structure.choch == "BEARISH"
+            ):
                 struct_score = 15
                 details.append("Bearish BOS / CHoCH confirmation (+15)")
             elif market_analysis.m15_structure.trend == "BEARISH":
@@ -161,7 +171,15 @@ class ConfluenceEngine:
         spread_score = 5
         details.append("Spread within acceptable parameters (+5)")
 
-        total = h1_score + m15_score + strat_score + struct_score + vol_score + rr_score + spread_score
+        total = (
+            h1_score
+            + m15_score
+            + strat_score
+            + struct_score
+            + vol_score
+            + rr_score
+            + spread_score
+        )
         total = min(100, max(0, total))
 
         if total >= self.HIGH_QUALITY_THRESHOLD:
