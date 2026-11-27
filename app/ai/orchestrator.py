@@ -10,6 +10,7 @@ from app.ai.fallback_manager import FallbackManager
 from app.ai.prompt_manager import PromptManager
 from app.ai.response_validator import ResponseValidator
 from app.ai.schemas import AIResponseSchema, MarketContext
+from app.logging_config import redact_secrets
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,11 +52,7 @@ class AIOrchestrator:
     ) -> None:
         if not providers:
             raise ValueError("at least one AI provider is required")
-        if (
-            timeout_seconds <= 0
-            or max_retries < 0
-            or retry_delay_seconds < 0
-        ):
+        if timeout_seconds <= 0 or max_retries < 0 or retry_delay_seconds < 0:
             raise ValueError("invalid timeout, retry, or backoff settings")
         self._providers = providers
         self._prompt_manager = prompt_manager or PromptManager()
@@ -84,9 +81,7 @@ class AIOrchestrator:
             executor.shutdown(wait=False, cancel_futures=True)
         return OrchestrationResult(prompt=prompt, providers=tuple(results))
 
-    def _call_provider(
-        self, provider: BaseAIProvider, prompt: str
-    ) -> AIResponseSchema:
+    def _call_provider(self, provider: BaseAIProvider, prompt: str) -> AIResponseSchema:
         last_error: Exception | None = None
         for attempt in range(self._max_retries + 1):
             try:
@@ -113,20 +108,29 @@ class AIOrchestrator:
             future.cancel()
             error = "provider timeout"
         except Exception as exc:
-            error = str(exc)
+            error = redact_secrets(str(exc))
 
         self._audit_failure(provider, error)
         if self._fallback_manager:
             fallback = self._fallback_manager.resolve(provider, primary_failed=True)
             if fallback is not None:
+                fb_executor = ThreadPoolExecutor(max_workers=1)
+                fb_future = fb_executor.submit(self._call_provider, fallback, prompt)
                 try:
                     response = self._response_validator.validate(
-                        self._call_provider(fallback, prompt)
+                        fb_future.result(self._timeout_seconds)
                     )
                     return self._success(fallback, response)
+                except TimeoutError:
+                    fb_future.cancel()
+                    self._audit_failure(fallback, "provider timeout")
+                    error = f"{error}; fallback failed: provider timeout"
                 except Exception as exc:
-                    self._audit_failure(fallback, str(exc))
-                    error = f"{error}; fallback failed: {exc}"
+                    cleaned = redact_secrets(str(exc))
+                    self._audit_failure(fallback, cleaned)
+                    error = f"{error}; fallback failed: {cleaned}"
+                finally:
+                    fb_executor.shutdown(wait=False, cancel_futures=True)
         return ProviderResult(provider.name, provider.model, None, error)
 
     def _success(
