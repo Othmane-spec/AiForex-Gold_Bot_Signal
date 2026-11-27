@@ -64,7 +64,7 @@ select = ["E", "F", "I", "UP", "B"]
 "migrations/versions/*.py" = ["E501"]
 
 [tool.mypy]
-python_version = "3.11"
+python_version = "3.12"
 strict = true
 plugins = ["pydantic.mypy"]
 
