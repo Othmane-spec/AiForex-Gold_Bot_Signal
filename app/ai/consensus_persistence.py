@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.ai.consensus_engine import ConsensusEngine, ConsensusResult
 from app.ai.orchestrator import OrchestrationResult
 from app.database.repositories import SignalAnalysisRepository, SystemEventRepository
+from app.logging_config import redact_secrets
 from app.risk.types import RiskAssessment
 
 
@@ -52,6 +53,19 @@ class ConsensusPersistenceService:
             analyses = SignalAnalysisRepository(session)
             for provider in orchestration.providers:
                 if provider.response is None:
+                    analyses.add(
+                        signal_id=signal_id,
+                        provider=provider.provider,
+                        model=provider.model,
+                        decision="ERROR",
+                        response={
+                            "error": redact_secrets(
+                                provider.error or "provider returned no response"
+                            )
+                        },
+                        created_at=occurred_at,
+                    )
+                    persisted += 1
                     continue
                 analyses.add(
                     signal_id=signal_id,
@@ -74,11 +88,7 @@ class ConsensusPersistenceService:
         }
         SystemEventRepository(session).record(
             event_type="ai.consensus.evaluated",
-            severity=(
-                "INFO"
-                if consensus.decision in {"CANDIDATE", "PROVIDER_FAILURE"}
-                else "WARNING"
-            ),
+            severity=("INFO" if consensus.decision == "CANDIDATE" else "WARNING"),
             message=consensus.reason,
             event_metadata=metadata,
             occurred_at=occurred_at,
