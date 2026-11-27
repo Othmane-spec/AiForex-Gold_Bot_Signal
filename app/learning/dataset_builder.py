@@ -26,10 +26,7 @@ class DatasetBuilder:
         ordered = sorted(trades, key=lambda trade: trade.closed_at)
         if any(trade.closed_at.tzinfo is None for trade in ordered):
             raise ValueError("closed trade timestamps must be timezone-aware")
-        if any(
-            trade.closed_at.utcoffset() != UTC.utcoffset(None)
-            for trade in ordered
-        ):
+        if any(trade.closed_at.utcoffset() != UTC.utcoffset(None) for trade in ordered):
             raise ValueError("closed trade timestamps must be UTC")
         samples = tuple(label_trade(trade, break_even_tolerance) for trade in ordered)
         fingerprint = hashlib.sha256(
