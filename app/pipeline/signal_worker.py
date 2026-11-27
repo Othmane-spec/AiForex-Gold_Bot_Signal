@@ -1,22 +1,20 @@
-"""End-to-end signal generation, AI consensus, risk gating, persistence, and Telegram dispatch (GAP-01)."""
+"""End-to-end signal generation, AI consensus, risk gating, and Telegram (GAP-01)."""
 
 import logging
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from decimal import Decimal
-from typing import Any
 from uuid import UUID
 
 import pandas as pd
 from sqlalchemy.orm import Session
 
-from app.ai.consensus_engine import ConsensusEngine, ConsensusResult
+from app.ai.consensus_engine import ConsensusResult
 from app.ai.consensus_persistence import ConsensusPersistenceService
 from app.ai.orchestrator import AIOrchestrator
 from app.ai.schemas import MarketContext
 from app.analysis.indicators import IndicatorConfig
 from app.analysis.multi_timeframe import (
-    MultiTimeframeAnalysis,
     analyze_multi_timeframe,
 )
 from app.analysis.pullback import (
@@ -67,13 +65,20 @@ class WorkerEvaluationRequest:
     generated_at: datetime
     expires_at: datetime
     indicator_config: IndicatorConfig = IndicatorConfig()
+    daily_risk_allocated: Decimal = Decimal("0")
+    consecutive_losses: int = 0
+    cooldown_active: bool = False
+    commission_per_lot: Decimal = Decimal("0")
+    slippage: Decimal = Decimal("0")
+    include_spread_in_sizing: bool = False
 
 
 @dataclass(frozen=True, slots=True)
 class WorkerEvaluationResult:
     """Outcome of one end-to-end symbol evaluation."""
 
-    status: str  # "SIGNAL_DISPATCHED", "TELEGRAM_FAILED", "NO_TRADE", "RISK_REJECTED", "AI_REJECTED"
+    # "SIGNAL_DISPATCHED", "TELEGRAM_FAILED", "NO_TRADE", "RISK_REJECTED", "AI_REJECTED"
+    status: str
     reason: str
     deterministic_result: SignalPipelineResult
     consensus: ConsensusResult | None = None
@@ -82,7 +87,7 @@ class WorkerEvaluationResult:
 
 
 class SignalGenerationWorker:
-    """Coordinate candle analysis, deterministic strategy, dual-AI consensus, risk gate, persistence, and Telegram."""
+    """Coordinate analysis, deterministic strategy, AI consensus, risk, and Telegram."""
 
     def __init__(
         self,
@@ -96,7 +101,9 @@ class SignalGenerationWorker:
     ) -> None:
         self._pipeline = DeterministicSignalPipeline(strategy_engine, risk_engine)
         self._ai_orchestrator = ai_orchestrator
-        self._consensus_persistence = consensus_persistence or ConsensusPersistenceService()
+        self._consensus_persistence = (
+            consensus_persistence or ConsensusPersistenceService()
+        )
         self._notification_service = notification_service
         self._telegram_chat_ids = telegram_chat_ids
 
@@ -148,6 +155,12 @@ class SignalGenerationWorker:
             generated_at=request.generated_at,
             expires_at=request.expires_at,
             indicator_config=request.indicator_config,
+            daily_risk_allocated=request.daily_risk_allocated,
+            consecutive_losses=request.consecutive_losses,
+            cooldown_active=request.cooldown_active,
+            commission_per_lot=request.commission_per_lot,
+            slippage=request.slippage,
+            include_spread_in_sizing=request.include_spread_in_sizing,
         )
 
         # 3. Deterministic strategy and risk evaluation
@@ -208,7 +221,8 @@ class SignalGenerationWorker:
                 current_ask=request.ask,
                 strategy_version="1.0.0",
                 deterministic_setup={
-                    "strategy": strategy_decision.strategy_name or request.strategy_name,
+                    "strategy": strategy_decision.strategy_name
+                    or request.strategy_name,
                     "direction": strategy_decision.direction,
                     "market_regime": strategy_decision.market_regime,
                     "trading_session": strategy_decision.trading_session,
@@ -243,21 +257,9 @@ class SignalGenerationWorker:
             )
             consensus_result = persisted.consensus
 
-            if consensus_result.is_provider_failure:
-                # Technical failure (network, timeout, invalid response) — not a
-                # deliberate AI rejection.  Apply deterministic-only fallback so
-                # that valid high-quality signals are never silently dropped because
-                # an AI provider is temporarily unreachable.
-                logger.warning(
-                    "AI consensus unavailable for %s — proceeding with deterministic "
-                    "signal (fallback mode): %s",
-                    request.symbol,
-                    consensus_result.reason,
-                )
-                # Continue to Telegram dispatch below (do NOT reject the signal).
-
-            elif consensus_result.decision != "CANDIDATE":
-                # Deliberate AI rejection (conflicting directions, NO_TRADE, etc.)
+            if consensus_result.decision != "CANDIDATE":
+                # Mandatory AI validation failed (provider failure, invalid response,
+                # or deliberate NO_TRADE) — fail closed and reject the signal.
                 if signal is not None:
                     signal.status = "REJECTED"
                     session.flush()
@@ -288,7 +290,9 @@ class SignalGenerationWorker:
                 risk_reward=signal.risk_reward,
                 market_context=f"H1 {analysis.h1.trend} | M15 {analysis.m15.trend}",
                 ai_consensus=(
-                    consensus_result.reason if consensus_result else "Deterministic only"
+                    consensus_result.reason
+                    if consensus_result
+                    else "Deterministic only"
                 ),
                 risk_validation=f"Size: {deterministic_result.risk.position_size} lots",
                 generated_at=signal.generated_at,
