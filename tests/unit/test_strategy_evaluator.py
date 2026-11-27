@@ -2,8 +2,8 @@
 
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+
 import pandas as pd
-import pytest
 
 from app.backtesting.strategy_evaluator import StrategyEvaluator
 from app.backtesting.types import BacktestConfig, BacktestSignal

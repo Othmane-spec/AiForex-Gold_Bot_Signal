@@ -1,7 +1,7 @@
 """Configuration tests."""
 
 import pytest
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 
 from app.config import Settings
 
@@ -61,5 +61,32 @@ def test_settings_parse_telegram_chat_ids_separately_from_admin_ids() -> None:
 
 
 def test_auto_execution_is_strictly_forbidden() -> None:
-    with pytest.raises(ValidationError, match="AUTOMATIC ORDER EXECUTION IS STRICTLY FORBIDDEN"):
+    with pytest.raises(
+        ValidationError, match="AUTOMATIC ORDER EXECUTION IS STRICTLY FORBIDDEN"
+    ):
         Settings(enable_auto_execution=True)
+
+
+def test_settings_reject_empty_dashboard_token() -> None:
+    with pytest.raises(ValidationError, match="dashboard_read_token"):
+        Settings(_env_file=None, dashboard_read_token=SecretStr("   "))
+
+
+def test_settings_require_strong_token_in_production() -> None:
+    with pytest.raises(ValidationError, match="dashboard_read_token"):
+        Settings(_env_file=None, environment="production", dashboard_read_token=None)
+
+    with pytest.raises(ValidationError, match="16 characters"):
+        Settings(
+            _env_file=None,
+            environment="production",
+            dashboard_read_token=SecretStr("short-token"),
+        )
+
+
+def test_settings_reject_non_https_nvidia_base_url() -> None:
+    with pytest.raises(ValidationError, match="nvidia_base_url"):
+        Settings(_env_file=None, nvidia_base_url="http://remote.example.com/v1")
+
+    ok = Settings(_env_file=None, nvidia_base_url="http://127.0.0.1:8080/v1")
+    assert ok.nvidia_base_url == "http://127.0.0.1:8080/v1"

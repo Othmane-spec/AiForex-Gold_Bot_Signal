@@ -1,12 +1,9 @@
 """Tests for pullback detection and confirmation logic."""
 
-from decimal import Decimal
-
 import numpy as np
 import pandas as pd
-import pytest
 
-from app.analysis.indicators import IndicatorConfig, calculate_indicators
+from app.analysis.indicators import calculate_indicators
 from app.analysis.market_structure import MarketStructure
 from app.analysis.pullback import (
     detect_bearish_confirmation,

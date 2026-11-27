@@ -1,11 +1,18 @@
+import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-import uuid
+
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 from app.database.models.base import Base
-from app.database.models.entities import MarketCandle, PerformanceTrade, Signal, Strategy, Symbol
+from app.database.models.entities import (
+    MarketCandle,
+    PerformanceTrade,
+    Signal,
+    Strategy,
+    Symbol,
+)
 from app.performance.metrics import MetricTrade, calculate_metrics
 from app.performance.outcome_engine import (
     OutcomeCandle,
@@ -33,9 +40,15 @@ def test_simulated_partial_targets_use_configured_allocations() -> None:
     signal = _signal()
     candles = [
         OutcomeCandle(signal.generated_at, Decimal("101"), Decimal("99")),
-        OutcomeCandle(signal.generated_at + timedelta(hours=1), Decimal("106"), Decimal("100")),
-        OutcomeCandle(signal.generated_at + timedelta(hours=2), Decimal("111"), Decimal("105")),
-        OutcomeCandle(signal.generated_at + timedelta(hours=3), Decimal("121"), Decimal("109")),
+        OutcomeCandle(
+            signal.generated_at + timedelta(hours=1), Decimal("106"), Decimal("100")
+        ),
+        OutcomeCandle(
+            signal.generated_at + timedelta(hours=2), Decimal("111"), Decimal("105")
+        ),
+        OutcomeCandle(
+            signal.generated_at + timedelta(hours=3), Decimal("121"), Decimal("109")
+        ),
     ]
 
     result = evaluate_simulated_signal(signal, candles)
@@ -169,11 +182,11 @@ def test_evaluate_expired_signals_ignores_and_purges_rejected_signals() -> None:
         session.commit()
 
         # Run evaluation
-        created = evaluate_expired_signals(session, now=now + timedelta(hours=1))
+        evaluate_expired_signals(session, now=now + timedelta(hours=1))
 
         # Check outcomes
         trades = session.scalars(select(PerformanceTrade)).all()
-        # The bad_trade must have been purged, and ONLY the approved_signal should have a PerformanceTrade
+        # bad_trade must be purged, and ONLY approved_signal has a PerformanceTrade
         assert len(trades) == 1
         assert trades[0].signal_id == approved_signal.id
         assert trades[0].source == "SIMULATED"

@@ -2,10 +2,9 @@
 
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-import pandas as pd
-import pytest
 
-from app.analysis.indicators import IndicatorConfig
+import pandas as pd
+
 from app.analysis.ta_engine import TechnicalAnalysisEngine
 
 

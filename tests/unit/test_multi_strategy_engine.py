@@ -1,9 +1,8 @@
 """Unit tests for MultiStrategyEngine arbitration and regime routing."""
 
 from decimal import Decimal
-import pytest
 
-from app.strategies.base_strategy import Strategy, StrategyContext, StrategyDecision
+from app.strategies.base_strategy import StrategyContext, StrategyDecision
 from app.strategies.multi_strategy_engine import MultiStrategyEngine
 from tests.unit.test_three_strategies import create_mock_market_analysis
 
@@ -48,9 +47,7 @@ class DummySellStrategy:
 
 def test_multi_strategy_arbitrates_conflict():
     # If one strategy produces BUY and another produces SELL, it must return NO_TRADE
-    engine = MultiStrategyEngine(
-        strategies=(DummyBuyStrategy(), DummySellStrategy())
-    )
+    engine = MultiStrategyEngine(strategies=(DummyBuyStrategy(), DummySellStrategy()))
     analysis = create_mock_market_analysis(trend="BULLISH", regime="BULLISH_TREND")
     context = StrategyContext(
         symbol="XAUUSD",
@@ -77,9 +74,7 @@ def test_multi_strategy_arbitrates_conflict():
 
 
 def test_multi_strategy_selects_high_confluence():
-    engine = MultiStrategyEngine(
-        strategies=(DummyBuyStrategy(),)
-    )
+    engine = MultiStrategyEngine(strategies=(DummyBuyStrategy(),))
     analysis = create_mock_market_analysis(trend="BULLISH", regime="BULLISH_TREND")
     context = StrategyContext(
         symbol="XAUUSD",

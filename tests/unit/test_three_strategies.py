@@ -2,17 +2,18 @@
 
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-import pandas as pd
 from unittest.mock import patch
 
+import pandas as pd
+
 from app.analysis.market_structure import MarketStructure
+from app.analysis.smc_detector import LiquiditySweepResult, MarketStructureShiftResult
 from app.analysis.sr_detector import SupportResistanceZone
 from app.analysis.ta_engine import (
     MarketAnalysis,
     MarketRegimeClassification,
     VolatilityState,
 )
-from app.analysis.smc_detector import LiquiditySweepResult, MarketStructureShiftResult
 from app.strategies.base_strategy import StrategyContext
 from app.strategies.breakout_retest import BreakoutRetestStrategy
 from app.strategies.ema_pullback import EMAPullbackStrategy
@@ -94,7 +95,9 @@ def create_mock_market_analysis(
 
 def test_strategy1_ema_pullback_buy():
     strat = EMAPullbackStrategy()
-    analysis = create_mock_market_analysis(trend="BULLISH", regime="BULLISH_TREND", current_close=2025.0)
+    analysis = create_mock_market_analysis(
+        trend="BULLISH", regime="BULLISH_TREND", current_close=2025.0
+    )
 
     context = StrategyContext(
         symbol="XAUUSD",
@@ -172,7 +175,7 @@ def test_strategy2_breakout_retest_buy():
         sr_zones=sr,
     )
 
-    # Simulate a bar that retested resistance at 2020.0 within the last 4 bars and high volume breakout
+    # Simulate a bar that retested resistance at 2020.0 within last 4 bars + volume
     m15_ind = analysis.m15_indicators.copy()
     m15_ind.iloc[-2, m15_ind.columns.get_loc("low")] = 2020.5
     m15_ind.iloc[-5, m15_ind.columns.get_loc("tick_volume")] = 350
@@ -282,7 +285,7 @@ def test_strategy3_liquidity_sweep_mss_buy():
 
 
 def test_ema_pullback_sell_handles_float_bid_ask_without_type_error():
-    """Verify that EMA Pullback SELL handles float or Decimal bid/ask without TypeError."""
+    """Verify EMA Pullback SELL handles float or Decimal bid/ask without TypeError."""
     strat = EMAPullbackStrategy()
     analysis = create_mock_market_analysis(
         trend="BEARISH",
@@ -462,16 +465,18 @@ def test_strategy3_liquidity_sweep_mss_sell() -> None:
         market_analysis=analysis,
     )
 
-    with patch(
-        "app.strategies.liquidity_sweep_mss.detect_liquidity_sweep",
-        return_value=sweep,
-    ), patch(
-        "app.strategies.liquidity_sweep_mss.detect_market_structure_shift",
-        return_value=mss,
+    with (
+        patch(
+            "app.strategies.liquidity_sweep_mss.detect_liquidity_sweep",
+            return_value=sweep,
+        ),
+        patch(
+            "app.strategies.liquidity_sweep_mss.detect_market_structure_shift",
+            return_value=mss,
+        ),
     ):
         decision = LiquiditySweepMSSStrategy().evaluate(context)
 
     assert decision.decision == "SELL"
     assert decision.take_profit is not None
     assert decision.take_profit < context.bid
-

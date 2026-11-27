@@ -5,12 +5,16 @@ from decimal import Decimal
 from unittest.mock import MagicMock
 from uuid import uuid4
 
-import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
 from app.config import get_settings
-from app.database.models.entities import PerformanceTrade, RiskAssessment, Signal, TradeExit
+from app.database.models.entities import (
+    PerformanceTrade,
+    RiskAssessment,
+    Signal,
+    TradeExit,
+)
 from app.learning.signal_scorer import SignalQualityScorer
 from app.learning.strategy_optimizer import StrategyOptimizer
 from app.learning.tp_optimizer import TakeProfitOptimizer
@@ -72,14 +76,18 @@ def test_take_profit_optimizer_empty_trades() -> None:
 
 def test_take_profit_optimizer_hit_rates_and_reversals() -> None:
     sig1 = _create_mock_signal()
-    pt1 = _create_mock_trade(sig1, outcome="PARTIAL_WIN", realized_r=Decimal("0.40"), mfe_r=1.2)
+    pt1 = _create_mock_trade(
+        sig1, outcome="PARTIAL_WIN", realized_r=Decimal("0.40"), mfe_r=1.2
+    )
     exit_tp1 = MagicMock(spec=TradeExit)
     exit_tp1.target = "TP1"
     exit_be = MagicMock(spec=TradeExit)
     exit_be.target = "BE"
 
     sig2 = _create_mock_signal()
-    pt2 = _create_mock_trade(sig2, outcome="LOSS", realized_r=Decimal("-1.00"), mfe_r=0.4)
+    pt2 = _create_mock_trade(
+        sig2, outcome="LOSS", realized_r=Decimal("-1.00"), mfe_r=0.4
+    )
     exit_sl = MagicMock(spec=TradeExit)
     exit_sl.target = "SL"
 
@@ -124,7 +132,9 @@ def test_strategy_optimizer_comparison() -> None:
     sig1 = _create_mock_signal(strategy_name="EMA_PULLBACK", trading_session="LONDON")
     pt1 = _create_mock_trade(sig1, outcome="WIN", realized_r=Decimal("0.50"))
 
-    sig2 = _create_mock_signal(strategy_name="LIQUIDITY_SWEEP_MSS", trading_session="NEW_YORK")
+    sig2 = _create_mock_signal(
+        strategy_name="LIQUIDITY_SWEEP_MSS", trading_session="NEW_YORK"
+    )
     pt2 = _create_mock_trade(sig2, outcome="LOSS", realized_r=Decimal("-1.00"))
 
     session = MagicMock()

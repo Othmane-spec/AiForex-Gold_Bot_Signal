@@ -129,9 +129,9 @@ def test_gemini_client_validates_structured_response(monkeypatch) -> None:
 
     monkeypatch.setattr("app.ai.providers.urlopen", fake_urlopen)
 
-    response = GeminiClient(
-        SecretStr("test-key"), timeout_seconds=5
-    ).analyze("market prompt")
+    response = GeminiClient(SecretStr("test-key"), timeout_seconds=5).analyze(
+        "market prompt"
+    )
 
     assert response == _response()
 
@@ -141,3 +141,28 @@ def test_rate_limiter_rejects_invalid_configuration() -> None:
 
     with pytest.raises(ValueError, match="rate-limit"):
         RateLimiter(0)
+
+
+def test_response_validator_rejects_invalid_or_incomplete_validate_levels() -> None:
+    import pytest
+
+    from app.ai.response_validator import ResponseValidator
+
+    validator = ResponseValidator()
+    # Valid response passes
+    assert validator.validate(_response()) == _response()
+
+    # Zero stop_loss with VALIDATE is rejected
+    bad_zero = _response().model_copy(update={"stop_loss": Decimal("0")})
+    with pytest.raises(ValueError, match="positive entry, SL, and TP"):
+        validator.validate(bad_zero)
+
+    # NEUTRAL direction with VALIDATE is rejected
+    bad_neutral = _response().model_copy(update={"direction": "NEUTRAL"})
+    with pytest.raises(ValueError, match="BUY or SELL"):
+        validator.validate(bad_neutral)
+
+    # Inverted BUY stop_loss above entry is rejected
+    bad_inverted = _response().model_copy(update={"stop_loss": Decimal("2010")})
+    with pytest.raises(ValueError, match="BUY levels"):
+        validator.validate(bad_inverted)

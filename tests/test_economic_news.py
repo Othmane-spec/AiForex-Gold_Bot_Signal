@@ -2,16 +2,12 @@
 
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-import pandas as pd
-import pytest
 
 from app.news.fundamental_analyzer import GoldFundamentalAnalyzer
 from app.news.provider import (
-    FallbackNewsProvider,
-    ForexFactoryCalendarProvider,
     parse_numeric_value,
 )
-from app.news.risk_manager import NewsRiskConfig, NewsRiskManager
+from app.news.risk_manager import NewsRiskManager
 from app.news.types import (
     AlignmentStatus,
     EconomicEventItem,
@@ -143,7 +139,7 @@ def test_news_risk_manager_stabilization_hold():
         scheduled_at=base_time,
         impact_level=ImpactLevel.HIGH,
     )
-    # 55 minutes after release: outside nominal 45m blackout, but spread remains elevated
+    # 55m after release: outside nominal 45m blackout, but spread remains elevated
     t_plus_55 = base_time + timedelta(minutes=55)
     high_spread = Decimal("4.2")  # Threshold is 3.5
     assessment = risk_mgr.assess_risk(

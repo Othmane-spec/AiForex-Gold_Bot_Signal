@@ -82,9 +82,7 @@ def test_consensus_persistence_stores_sanitized_analyses_and_event() -> None:
     ).analyze(_context())
 
     with Session(engine) as session:
-        symbol = SymbolRepository(session).upsert_mapping(
-            "XAUUSD", "XAUUSDm", "metal"
-        )
+        symbol = SymbolRepository(session).upsert_mapping("XAUUSD", "XAUUSDm", "metal")
         strategy = StrategyRepository(session).create("trend_pullback", "1.0.0", {})
         signal = Signal(
             symbol_id=symbol.id,
@@ -136,7 +134,9 @@ def test_dual_provider_technical_failure_returns_provider_failure() -> None:
     assert consensus.direction is None
 
 
-def test_neutral_no_trade_response_reports_direction_conflict_not_invalid_levels() -> None:
+def test_neutral_no_trade_response_reports_direction_conflict_not_invalid_levels() -> (
+    None
+):
     from app.ai.schemas import AIResponseSchema
 
     class NeutralNoTradeProvider(FakeProvider):
@@ -159,3 +159,60 @@ def test_neutral_no_trade_response_reports_direction_conflict_not_invalid_levels
     assert consensus.decision == "NO_TRADE"
     assert consensus.is_provider_failure is False
     assert "conflict or are neutral" in consensus.reason
+
+
+def test_consensus_single_model_policy_and_error_persistence() -> None:
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    orchestration = AIOrchestrator(
+        (FakeProvider("anthropic"), FakeProvider("openai", delay=0.05)),
+        timeout_seconds=0.001,
+    ).analyze(_context())
+
+    # Strict dual-AI rejects
+    strict = ConsensusEngine(
+        require_two_analyses=True, allow_single_model=False
+    ).evaluate(orchestration, "XAUUSD")
+    assert strict.decision == "PROVIDER_FAILURE"
+
+    # Explicit single-model degradation accepts the 1 valid response
+    with Session(engine) as session:
+        symbol = SymbolRepository(session).upsert_mapping("XAUUSD", "XAUUSDm", "metal")
+        strategy = StrategyRepository(session).create("trend_pullback", "1.0.0", {})
+        signal = Signal(
+            symbol_id=symbol.id,
+            strategy_id=strategy.id,
+            timeframe="M15",
+            direction="BUY",
+            status="CANDIDATE",
+            idempotency_key="consensus-single-model",
+            entry_min=Decimal("2000"),
+            entry_max=Decimal("2001"),
+            stop_loss=Decimal("1990"),
+            take_profit=Decimal("2020"),
+            risk_reward=Decimal("2"),
+            confidence=None,
+            generated_at=now,
+            expires_at=now + timedelta(minutes=15),
+        )
+        session.add(signal)
+        session.flush()
+
+        persisted = ConsensusPersistenceService(
+            ConsensusEngine(require_two_analyses=False, allow_single_model=True)
+        ).evaluate_and_persist(
+            orchestration,
+            session,
+            signal_id=signal.id,
+            expected_symbol="XAUUSD",
+            deterministic_direction="BUY",
+            occurred_at=now,
+        )
+        session.commit()
+
+        assert persisted.consensus.decision == "CANDIDATE"
+        # Both valid and ERROR provider rows are persisted for full auditability
+        assert persisted.persisted_analyses == 2
+        rows = session.scalars(select(SignalAnalysis)).all()
+        assert {r.decision for r in rows} == {"VALIDATE", "ERROR"}

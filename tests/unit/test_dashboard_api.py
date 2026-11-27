@@ -60,6 +60,30 @@ def test_dashboard_logs_returns_recent_safe_entries(monkeypatch) -> None:
 
     assert response.status_code == 200
     assert any(
-        entry["message"] == "dashboard log test event"
-        for entry in response.json()
+        entry["message"] == "dashboard log test event" for entry in response.json()
+    )
+
+
+def test_dashboard_rejects_empty_or_non_bearer_authorization(monkeypatch) -> None:
+    settings = get_settings()
+    monkeypatch.setattr(
+        settings,
+        "dashboard_read_token",
+        SecretStr("test-dashboard-token"),
+    )
+
+    assert (
+        TestClient(app)
+        .get("/api/dashboard/signals", headers={"Authorization": "Bearer "})
+        .status_code
+        == 401
+    )
+    assert (
+        TestClient(app)
+        .get(
+            "/api/dashboard/signals",
+            headers={"Authorization": "Basic dGVzdDp0ZXN0"},
+        )
+        .status_code
+        == 401
     )

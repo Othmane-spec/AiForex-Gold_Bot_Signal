@@ -195,9 +195,10 @@ def test_phase_two_repositories_persist_related_records() -> None:
             occurred_at=datetime(2025, 1, 1, tzinfo=UTC),
         )
         assert symbols.get_by_canonical("XAUUSD") is symbol
-        assert SignalRepository(session).get_by_idempotency_key(
-            "xau-20260101-0000"
-        ) is signal
+        assert (
+            SignalRepository(session).get_by_idempotency_key("xau-20260101-0000")
+            is signal
+        )
         assert assessment.signal_id == signal.id
         assert outcome.execution_id == execution.id
         assert event.message == "Risk approved"
@@ -244,7 +245,11 @@ def test_strategy_approval_keeps_one_active_version() -> None:
 
 
 def test_database_engine_is_reused_and_not_leaked(tmp_path: Path) -> None:
-    from app.database.session import dispose_engines, get_database_engine, get_session_factory
+    from app.database.session import (
+        dispose_engines,
+        get_database_engine,
+        get_session_factory,
+    )
 
     dispose_engines()
     database_url = f"sqlite:///{tmp_path / 'engine_reuse.db'}"

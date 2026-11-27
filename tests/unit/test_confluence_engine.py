@@ -1,7 +1,6 @@
 """Unit tests for the Signal Confidence and Confluence Engine (0-100)."""
 
 from decimal import Decimal
-import pytest
 
 from app.strategies.confluence_engine import ConfluenceEngine
 from tests.unit.test_three_strategies import create_mock_market_analysis

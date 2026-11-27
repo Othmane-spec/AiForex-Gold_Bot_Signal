@@ -3,10 +3,9 @@
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from unittest.mock import patch
-from uuid import uuid4
 
 import pandas as pd
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from app.ai.consensus_engine import ConsensusEngine
@@ -15,7 +14,7 @@ from app.ai.orchestrator import AIOrchestrator
 from app.analysis.market_structure import MarketStructure
 from app.analysis.multi_timeframe import MultiTimeframeAnalysis
 from app.database.models.base import Base
-from app.database.models.entities import Signal, Strategy, Symbol
+from app.database.models.entities import Strategy, Symbol
 from app.market_data.types import SymbolSpecification
 from app.pipeline.signal_worker import (
     SignalGenerationWorker,
@@ -44,7 +43,9 @@ def _structure(trend: str) -> MarketStructure:
     )
 
 
-def _analysis(h1_trend: str = "BULLISH", m15_trend: str = "BULLISH") -> MultiTimeframeAnalysis:
+def _analysis(
+    h1_trend: str = "BULLISH", m15_trend: str = "BULLISH"
+) -> MultiTimeframeAnalysis:
     indicators = pd.DataFrame(
         {
             "atr_14": [Decimal("10")],
@@ -140,12 +141,15 @@ def test_worker_returns_no_trade_when_trends_conflict() -> None:
     worker = SignalGenerationWorker(strategy_engine, RiskEngine())
     req = _request(sym_id, strat_id)
 
-    with patch(
-        "app.pipeline.signal_worker.analyze_multi_timeframe",
-        return_value=_analysis(h1_trend="BULLISH", m15_trend="BEARISH"),
-    ), patch(
-        "app.pipeline.deterministic.analyze_multi_timeframe",
-        return_value=_analysis(h1_trend="BULLISH", m15_trend="BEARISH"),
+    with (
+        patch(
+            "app.pipeline.signal_worker.analyze_multi_timeframe",
+            return_value=_analysis(h1_trend="BULLISH", m15_trend="BEARISH"),
+        ),
+        patch(
+            "app.pipeline.deterministic.analyze_multi_timeframe",
+            return_value=_analysis(h1_trend="BULLISH", m15_trend="BEARISH"),
+        ),
     ):
         with Session(engine) as session:
             result = worker.process(req, session)
@@ -171,18 +175,22 @@ def test_worker_dispatches_signal_deterministic_only() -> None:
     )
     req = _request(sym_id, strat_id)
 
-    with patch(
-        "app.pipeline.signal_worker.analyze_multi_timeframe",
-        return_value=_analysis("BULLISH", "BULLISH"),
-    ), patch(
-        "app.pipeline.deterministic.analyze_multi_timeframe",
-        return_value=_analysis("BULLISH", "BULLISH"),
-    ), patch(
-        "app.pipeline.signal_worker.detect_m15_pullback", return_value=True
-    ), patch(
-        "app.pipeline.signal_worker.detect_bullish_confirmation", return_value=True
-    ), patch(
-        "app.pipeline.signal_worker.detect_bearish_confirmation", return_value=False
+    with (
+        patch(
+            "app.pipeline.signal_worker.analyze_multi_timeframe",
+            return_value=_analysis("BULLISH", "BULLISH"),
+        ),
+        patch(
+            "app.pipeline.deterministic.analyze_multi_timeframe",
+            return_value=_analysis("BULLISH", "BULLISH"),
+        ),
+        patch("app.pipeline.signal_worker.detect_m15_pullback", return_value=True),
+        patch(
+            "app.pipeline.signal_worker.detect_bullish_confirmation", return_value=True
+        ),
+        patch(
+            "app.pipeline.signal_worker.detect_bearish_confirmation", return_value=False
+        ),
     ):
         with Session(engine) as session:
             result = worker.process(req, session)
@@ -225,18 +233,22 @@ def test_worker_rejects_when_ai_consensus_disagrees() -> None:
     )
     req = _request(sym_id, strat_id)
 
-    with patch(
-        "app.pipeline.signal_worker.analyze_multi_timeframe",
-        return_value=_analysis("BULLISH", "BULLISH"),
-    ), patch(
-        "app.pipeline.deterministic.analyze_multi_timeframe",
-        return_value=_analysis("BULLISH", "BULLISH"),
-    ), patch(
-        "app.pipeline.signal_worker.detect_m15_pullback", return_value=True
-    ), patch(
-        "app.pipeline.signal_worker.detect_bullish_confirmation", return_value=True
-    ), patch(
-        "app.pipeline.signal_worker.detect_bearish_confirmation", return_value=False
+    with (
+        patch(
+            "app.pipeline.signal_worker.analyze_multi_timeframe",
+            return_value=_analysis("BULLISH", "BULLISH"),
+        ),
+        patch(
+            "app.pipeline.deterministic.analyze_multi_timeframe",
+            return_value=_analysis("BULLISH", "BULLISH"),
+        ),
+        patch("app.pipeline.signal_worker.detect_m15_pullback", return_value=True),
+        patch(
+            "app.pipeline.signal_worker.detect_bullish_confirmation", return_value=True
+        ),
+        patch(
+            "app.pipeline.signal_worker.detect_bearish_confirmation", return_value=False
+        ),
     ):
         with Session(engine) as session:
             result = worker.process(req, session)
@@ -249,7 +261,7 @@ def test_worker_rejects_when_ai_consensus_disagrees() -> None:
             assert len(sender.messages) == 0
 
 
-def test_worker_falls_back_to_deterministic_on_provider_failure_and_sends_setup_context() -> None:
+def test_worker_allows_single_model_when_configured_and_rejects_when_all_fail() -> None:
     engine, sym_id, strat_id = _setup_db()
     strategy_engine = StrategyEngine(
         StrategyRegistry({TrendPullbackStrategy.name: TrendPullbackStrategy()})
@@ -261,28 +273,36 @@ def test_worker_falls_back_to_deterministic_on_provider_failure_and_sends_setup_
     analyst_a = FakeProvider("nvidia", model="nemotron-nano")
     analyst_b = FakeProvider("nvidia", model="nemotron-super", delay=0.05)
     orchestrator = AIOrchestrator((analyst_a, analyst_b), timeout_seconds=0.001)
+    single_model_persistence = ConsensusPersistenceService(
+        ConsensusEngine(require_two_analyses=False, allow_single_model=True)
+    )
 
     worker = SignalGenerationWorker(
         strategy_engine,
         RiskEngine(),
         ai_orchestrator=orchestrator,
+        consensus_persistence=single_model_persistence,
         notification_service=notification_service,
         telegram_chat_ids=(42,),
     )
     req = _request(sym_id, strat_id)
 
-    with patch(
-        "app.pipeline.signal_worker.analyze_multi_timeframe",
-        return_value=_analysis("BULLISH", "BULLISH"),
-    ), patch(
-        "app.pipeline.deterministic.analyze_multi_timeframe",
-        return_value=_analysis("BULLISH", "BULLISH"),
-    ), patch(
-        "app.pipeline.signal_worker.detect_m15_pullback", return_value=True
-    ), patch(
-        "app.pipeline.signal_worker.detect_bullish_confirmation", return_value=True
-    ), patch(
-        "app.pipeline.signal_worker.detect_bearish_confirmation", return_value=False
+    with (
+        patch(
+            "app.pipeline.signal_worker.analyze_multi_timeframe",
+            return_value=_analysis("BULLISH", "BULLISH"),
+        ),
+        patch(
+            "app.pipeline.deterministic.analyze_multi_timeframe",
+            return_value=_analysis("BULLISH", "BULLISH"),
+        ),
+        patch("app.pipeline.signal_worker.detect_m15_pullback", return_value=True),
+        patch(
+            "app.pipeline.signal_worker.detect_bullish_confirmation", return_value=True
+        ),
+        patch(
+            "app.pipeline.signal_worker.detect_bearish_confirmation", return_value=False
+        ),
     ):
         with Session(engine) as session:
             result = worker.process(req, session)
@@ -292,12 +312,34 @@ def test_worker_falls_back_to_deterministic_on_provider_failure_and_sends_setup_
             assert result.signal is not None
             assert result.signal.status == "SENT"
             assert result.consensus is not None
-            assert result.consensus.decision == "PROVIDER_FAILURE"
+            assert result.consensus.decision == "CANDIDATE"
             assert result.notifications_sent == 1
-            assert len(sender.messages) == 1
-            assert len(analyst_a.prompts) == 1
-            assert "deterministic_setup" in analyst_a.prompts[0]
-            assert "trend_pullback" in analyst_a.prompts[0]
+
+        all_fail_orch = AIOrchestrator(
+            (
+                FakeProvider("nvidia", model="m1", delay=0.05),
+                FakeProvider("nvidia", model="m2", delay=0.05),
+            ),
+            timeout_seconds=0.001,
+        )
+        worker_fail = SignalGenerationWorker(
+            strategy_engine,
+            RiskEngine(),
+            ai_orchestrator=all_fail_orch,
+            consensus_persistence=single_model_persistence,
+            notification_service=notification_service,
+            telegram_chat_ids=(42,),
+        )
+        from dataclasses import replace
+
+        req2 = replace(req, idempotency_key="worker-test-all-fail")
+        with Session(engine) as session:
+            result2 = worker_fail.process(req2, session)
+            session.commit()
+
+            assert result2.status == "AI_REJECTED"
+            assert result2.signal is not None
+            assert result2.signal.status == "REJECTED"
 
 
 def test_worker_reports_telegram_delivery_failure() -> None:
@@ -307,7 +349,9 @@ def test_worker_reports_telegram_delivery_failure() -> None:
     )
 
     class FailingSender:
-        def send_message(self, chat_id: int, text: str, buttons: tuple[str, ...]) -> None:
+        def send_message(
+            self, chat_id: int, text: str, buttons: tuple[str, ...]
+        ) -> None:
             raise RuntimeError("telegram unavailable")
 
     notification_service = SignalNotificationService(
@@ -323,18 +367,22 @@ def test_worker_reports_telegram_delivery_failure() -> None:
     )
     req = _request(sym_id, strat_id)
 
-    with patch(
-        "app.pipeline.signal_worker.analyze_multi_timeframe",
-        return_value=_analysis("BULLISH", "BULLISH"),
-    ), patch(
-        "app.pipeline.deterministic.analyze_multi_timeframe",
-        return_value=_analysis("BULLISH", "BULLISH"),
-    ), patch(
-        "app.pipeline.signal_worker.detect_m15_pullback", return_value=True
-    ), patch(
-        "app.pipeline.signal_worker.detect_bullish_confirmation", return_value=True
-    ), patch(
-        "app.pipeline.signal_worker.detect_bearish_confirmation", return_value=False
+    with (
+        patch(
+            "app.pipeline.signal_worker.analyze_multi_timeframe",
+            return_value=_analysis("BULLISH", "BULLISH"),
+        ),
+        patch(
+            "app.pipeline.deterministic.analyze_multi_timeframe",
+            return_value=_analysis("BULLISH", "BULLISH"),
+        ),
+        patch("app.pipeline.signal_worker.detect_m15_pullback", return_value=True),
+        patch(
+            "app.pipeline.signal_worker.detect_bullish_confirmation", return_value=True
+        ),
+        patch(
+            "app.pipeline.signal_worker.detect_bearish_confirmation", return_value=False
+        ),
     ):
         with Session(engine) as session:
             result = worker.process(req, session)
@@ -365,18 +413,22 @@ def test_worker_with_dual_ai_consensus() -> None:
     )
     req = _request(sym_id, strat_id)
 
-    with patch(
-        "app.pipeline.signal_worker.analyze_multi_timeframe",
-        return_value=_analysis("BULLISH", "BULLISH"),
-    ), patch(
-        "app.pipeline.deterministic.analyze_multi_timeframe",
-        return_value=_analysis("BULLISH", "BULLISH"),
-    ), patch(
-        "app.pipeline.signal_worker.detect_m15_pullback", return_value=True
-    ), patch(
-        "app.pipeline.signal_worker.detect_bullish_confirmation", return_value=True
-    ), patch(
-        "app.pipeline.signal_worker.detect_bearish_confirmation", return_value=False
+    with (
+        patch(
+            "app.pipeline.signal_worker.analyze_multi_timeframe",
+            return_value=_analysis("BULLISH", "BULLISH"),
+        ),
+        patch(
+            "app.pipeline.deterministic.analyze_multi_timeframe",
+            return_value=_analysis("BULLISH", "BULLISH"),
+        ),
+        patch("app.pipeline.signal_worker.detect_m15_pullback", return_value=True),
+        patch(
+            "app.pipeline.signal_worker.detect_bullish_confirmation", return_value=True
+        ),
+        patch(
+            "app.pipeline.signal_worker.detect_bearish_confirmation", return_value=False
+        ),
     ):
         with Session(engine) as session:
             result = worker.process(req, session)
@@ -389,108 +441,3 @@ def test_worker_with_dual_ai_consensus() -> None:
             assert result.consensus.decision == "CANDIDATE"
             assert result.notifications_sent == 1
             assert len(sender.messages) == 1
-
-
-def test_worker_rejects_when_ai_consensus_disagrees() -> None:
-    engine, sym_id, strat_id = _setup_db()
-    strategy_engine = StrategyEngine(
-        StrategyRegistry({TrendPullbackStrategy.name: TrendPullbackStrategy()})
-    )
-    sender = FakeSender()
-    auth = TelegramAuthorization({42})
-    notification_service = SignalNotificationService(sender, auth)
-
-    # Provider returning SELL when deterministic is BUY -> consensus mismatch
-    from app.ai.schemas import AIResponseSchema
-
-    class SellProvider(FakeProvider):
-        def analyze(self, prompt: str) -> AIResponseSchema:
-            resp = super().analyze(prompt)
-            return resp.model_copy(update={"direction": "SELL", "decision": "NO_TRADE"})
-
-    analyst_a = FakeProvider("nvidia", model="mistral-large")
-    analyst_b = SellProvider("nvidia", model="nemotron-3.5")
-    orchestrator = AIOrchestrator((analyst_a, analyst_b))
-
-    worker = SignalGenerationWorker(
-        strategy_engine,
-        RiskEngine(),
-        ai_orchestrator=orchestrator,
-        notification_service=notification_service,
-        telegram_chat_ids=(42,),
-    )
-    req = _request(sym_id, strat_id)
-
-    with patch(
-        "app.pipeline.signal_worker.analyze_multi_timeframe",
-        return_value=_analysis("BULLISH", "BULLISH"),
-    ), patch(
-        "app.pipeline.deterministic.analyze_multi_timeframe",
-        return_value=_analysis("BULLISH", "BULLISH"),
-    ), patch(
-        "app.pipeline.signal_worker.detect_m15_pullback", return_value=True
-    ), patch(
-        "app.pipeline.signal_worker.detect_bullish_confirmation", return_value=True
-    ), patch(
-        "app.pipeline.signal_worker.detect_bearish_confirmation", return_value=False
-    ):
-        with Session(engine) as session:
-            result = worker.process(req, session)
-            session.commit()
-
-            assert result.status == "AI_REJECTED"
-            assert result.signal is not None
-            assert result.signal.status == "REJECTED"
-            assert result.notifications_sent == 0
-            assert len(sender.messages) == 0
-
-
-def test_worker_falls_back_to_deterministic_on_provider_failure_and_sends_setup_context() -> None:
-    engine, sym_id, strat_id = _setup_db()
-    strategy_engine = StrategyEngine(
-        StrategyRegistry({TrendPullbackStrategy.name: TrendPullbackStrategy()})
-    )
-    sender = FakeSender()
-    auth = TelegramAuthorization({42})
-    notification_service = SignalNotificationService(sender, auth)
-
-    analyst_a = FakeProvider("nvidia", model="nemotron-nano")
-    analyst_b = FakeProvider("nvidia", model="nemotron-super", delay=0.05)
-    orchestrator = AIOrchestrator((analyst_a, analyst_b), timeout_seconds=0.001)
-
-    worker = SignalGenerationWorker(
-        strategy_engine,
-        RiskEngine(),
-        ai_orchestrator=orchestrator,
-        notification_service=notification_service,
-        telegram_chat_ids=(42,),
-    )
-    req = _request(sym_id, strat_id)
-
-    with patch(
-        "app.pipeline.signal_worker.analyze_multi_timeframe",
-        return_value=_analysis("BULLISH", "BULLISH"),
-    ), patch(
-        "app.pipeline.deterministic.analyze_multi_timeframe",
-        return_value=_analysis("BULLISH", "BULLISH"),
-    ), patch(
-        "app.pipeline.signal_worker.detect_m15_pullback", return_value=True
-    ), patch(
-        "app.pipeline.signal_worker.detect_bullish_confirmation", return_value=True
-    ), patch(
-        "app.pipeline.signal_worker.detect_bearish_confirmation", return_value=False
-    ):
-        with Session(engine) as session:
-            result = worker.process(req, session)
-            session.commit()
-
-            assert result.status == "SIGNAL_DISPATCHED"
-            assert result.signal is not None
-            assert result.signal.status == "SENT"
-            assert result.consensus is not None
-            assert result.consensus.decision == "PROVIDER_FAILURE"
-            assert result.notifications_sent == 1
-            assert len(sender.messages) == 1
-            assert len(analyst_a.prompts) == 1
-            assert "deterministic_setup" in analyst_a.prompts[0]
-            assert "trend_pullback" in analyst_a.prompts[0]

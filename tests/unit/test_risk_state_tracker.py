@@ -1,8 +1,7 @@
 """Unit tests for RiskStateTracker."""
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-import pytest
 
 from app.risk.state_tracker import RiskStateTracker
 
@@ -36,3 +35,77 @@ def test_consecutive_losses_triggers_cooldown():
     # Win resets streak
     tracker.record_trade_outcome("XAUUSD", Decimal("100.00"))
     assert tracker.get_state().consecutive_losses == 0
+
+
+def test_compute_portfolio_risk_snapshot_from_db_trades() -> None:
+    from decimal import Decimal
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from app.database.models.base import Base
+    from app.database.models.entities import PerformanceTrade, Signal
+    from app.database.repositories import StrategyRepository, SymbolRepository
+    from app.risk.state_tracker import compute_portfolio_risk_snapshot
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    now = datetime(2026, 11, 26, 12, 0, tzinfo=UTC)
+
+    with Session(engine) as session:
+        sym = SymbolRepository(session).upsert_mapping("XAUUSD", "XAUUSDm", "metal")
+        strat = StrategyRepository(session).create("trend_pullback", "1.0.0", {})
+
+        for i, (status, pnl, mins_ago) in enumerate(
+            [
+                ("OPEN", None, 10),
+                ("CLOSED", Decimal("-120"), 20),
+                ("CLOSED", Decimal("-80"), 40),
+                ("CLOSED", Decimal("-50"), 60),
+            ]
+        ):
+            sig = Signal(
+                symbol_id=sym.id,
+                strategy_id=strat.id,
+                timeframe="M15",
+                direction="BUY",
+                status="SENT",
+                idempotency_key=f"risk-snap-{i}",
+                entry_min=Decimal("2650"),
+                entry_max=Decimal("2651"),
+                stop_loss=Decimal("2640"),
+                take_profit=Decimal("2670"),
+                risk_reward=Decimal("2"),
+                generated_at=now - timedelta(minutes=mins_ago + 15),
+                expires_at=now + timedelta(minutes=30),
+            )
+            session.add(sig)
+            session.flush()
+            trade = PerformanceTrade(
+                signal_id=sig.id,
+                source="SIMULATED",
+                status=status,
+                outcome="OPEN" if status == "OPEN" else "LOSS",
+                entry_price=Decimal("2650"),
+                realized_pnl=pnl,
+                opened_at=now - timedelta(minutes=mins_ago + 10),
+                closed_at=None
+                if status == "OPEN"
+                else now - timedelta(minutes=mins_ago),
+                performance_metadata={},
+            )
+            session.add(trade)
+        session.commit()
+
+        snap = compute_portfolio_risk_snapshot(
+            session,
+            account_equity=Decimal("10000"),
+            account_balance=Decimal("10000"),
+            now=now,
+        )
+        assert snap.simultaneous_trades == 1
+        # -250 / 10000 = 0.025 (2.5%)
+        assert snap.daily_drawdown == Decimal("0.025")
+        assert snap.consecutive_losses == 3
+        assert snap.cooldown_active is True
+        assert snap.daily_risk_allocated == Decimal("0.020")

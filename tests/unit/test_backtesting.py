@@ -98,7 +98,11 @@ def test_backtest_enforces_broker_volume_constraints_and_report_fingerprint() ->
         volume_step=Decimal("0.1"),
     )
     signal = BacktestSignal(
-        _candles().index[0], "BUY", Decimal("100"), Decimal("98"), Decimal("104"),
+        _candles().index[0],
+        "BUY",
+        Decimal("100"),
+        Decimal("98"),
+        Decimal("104"),
         Decimal("0.15"),
     )
 
@@ -115,9 +119,16 @@ def test_validated_candles_are_gap_free_and_timezone_aware() -> None:
     start = datetime(2026, 1, 1, tzinfo=UTC)
     candles = [
         Candle(
-            "XAUUSD", "H1", start + timedelta(hours=index),
-            Decimal("100"), Decimal("101"), Decimal("99"), Decimal("100"),
-            10, None, True,
+            "XAUUSD",
+            "H1",
+            start + timedelta(hours=index),
+            Decimal("100"),
+            Decimal("101"),
+            Decimal("99"),
+            Decimal("100"),
+            10,
+            None,
+            True,
         )
         for index in range(2)
     ]

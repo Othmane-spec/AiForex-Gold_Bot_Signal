@@ -13,9 +13,9 @@ from app.market_data.errors import (
     DataValidationError,
     MarketDataGapError,
     MarketDataUnavailableError,
+    MT5ConnectionError,
     SymbolMappingError,
 )
-from app.market_data.errors import MT5ConnectionError
 from app.market_data.mt5_connector import MetaTrader5Connector
 from app.market_data.symbol_mapper import SymbolMapper
 from app.market_data.types import Candle, Tick
@@ -161,7 +161,9 @@ def test_mt5_connector_reuses_connection_and_selects_symbol() -> None:
     )
     connector = MetaTrader5Connector()
 
-    with patch("app.market_data.mt5_connector.importlib.import_module", return_value=fake_mt5):
+    with patch(
+        "app.market_data.mt5_connector.importlib.import_module", return_value=fake_mt5
+    ):
         connector.get_rates(
             "XAUUSDm",
             "M15",
@@ -183,7 +185,9 @@ def test_mt5_connector_raises_when_symbol_selection_fails() -> None:
     )
     connector = MetaTrader5Connector()
 
-    with patch("app.market_data.mt5_connector.importlib.import_module", return_value=fake_mt5):
+    with patch(
+        "app.market_data.mt5_connector.importlib.import_module", return_value=fake_mt5
+    ):
         with pytest.raises(MT5ConnectionError, match="select MT5 symbol"):
             connector.get_rates(
                 "XAUUSDm",

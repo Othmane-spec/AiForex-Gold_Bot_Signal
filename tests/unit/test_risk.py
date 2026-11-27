@@ -95,3 +95,38 @@ def test_volume_below_broker_minimum_is_rejected() -> None:
 
     assert not result.accepted
     assert "calculated volume is below broker minimum" in result.reasons
+
+
+def test_sizing_accounts_for_spread_slippage_and_commission() -> None:
+    result = RiskEngine().assess(
+        _context(
+            spread=Decimal("1.0"),
+            slippage=Decimal("0.5"),
+            commission_per_lot=Decimal("7.0"),
+            include_spread_in_sizing=True,
+        )
+    )
+
+    assert result.accepted
+    assert result.position_size == Decimal("0.04")
+    assert result.monetary_risk is not None
+    assert result.monetary_risk <= Decimal("50.0")
+
+
+def test_invalid_broker_specification_fails_safely() -> None:
+    bad_spec = SymbolSpecification(
+        symbol="XAUUSDm",
+        point=Decimal("0.01"),
+        tick_size=Decimal("0"),
+        tick_value=Decimal("1"),
+        contract_size=Decimal("100"),
+        volume_min=Decimal("0.01"),
+        volume_max=Decimal("100"),
+        volume_step=Decimal("0.01"),
+        currency_profit="USD",
+    )
+    result = RiskEngine().assess(_context(symbol_specification=bad_spec))
+
+    assert not result.accepted
+    assert result.status == "REJECTED"
+    assert "broker tick size and value must be positive" in result.reasons

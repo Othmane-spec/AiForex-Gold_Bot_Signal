@@ -3,7 +3,6 @@
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from uuid import uuid4
 
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
@@ -25,7 +24,6 @@ from app.telegram.delivery import (
     NotificationTask,
     TelegramRateLimitError,
 )
-from app.telegram.formatter import TelegramMessageFormatter
 from app.telegram.lifecycle_notifier import TradeLifecycleNotifier
 from app.telegram.pips import (
     calculate_net_pips,
@@ -88,8 +86,12 @@ def _setup_db():
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(engine)
     with Session(engine) as session:
-        sym = Symbol(canonical_name="XAUUSD", broker_symbol="XAUUSD", instrument_type="metal")
-        strat = Strategy(name="multi_strategy", version="1.0.0", configuration={}, active=True)
+        sym = Symbol(
+            canonical_name="XAUUSD", broker_symbol="XAUUSD", instrument_type="metal"
+        )
+        strat = Strategy(
+            name="multi_strategy", version="1.0.0", configuration={}, active=True
+        )
         session.add_all([sym, strat])
         session.commit()
         return engine, sym.id, strat.id
@@ -97,8 +99,12 @@ def _setup_db():
 
 def test_xauusd_pip_and_net_pip_calculations() -> None:
     assert xauusd_pip_size(Decimal("0.01")) == Decimal("0.10")
-    assert calculate_pips("BUY", Decimal("2650.50"), Decimal("2660.50")) == Decimal("100.0")
-    assert calculate_pips("SELL", Decimal("2650.50"), Decimal("2645.50")) == Decimal("50.0")
+    assert calculate_pips("BUY", Decimal("2650.50"), Decimal("2660.50")) == Decimal(
+        "100.0"
+    )
+    assert calculate_pips("SELL", Decimal("2650.50"), Decimal("2645.50")) == Decimal(
+        "50.0"
+    )
     net = calculate_net_pips(
         Decimal("100.0"),
         spread_pips=Decimal("2.5"),
@@ -108,13 +114,17 @@ def test_xauusd_pip_and_net_pip_calculations() -> None:
     assert net == Decimal("95.0")
 
 
-def test_branding_sends_photo_when_logo_exists_and_splits_long_caption(tmp_path: Path) -> None:
+def test_branding_sends_photo_when_logo_exists_and_splits_long_caption(
+    tmp_path: Path,
+) -> None:
     logo = tmp_path / "bot_logo.png"
     logo.write_bytes(b"\x89PNG\r\n\x1a\nfake")
     sender = RecordingBrandedSender()
     branding = TelegramBrandingService(logo_path=logo, brand_name="XAUUSD Pro")
 
-    branding.send_branded_message(sender, 42, "<b>Short Alert</b>", ("btn:1",), include_logo=True)
+    branding.send_branded_message(
+        sender, 42, "<b>Short Alert</b>", ("btn:1",), include_logo=True
+    )
     assert len(sender.photos) == 1
     assert len(sender.messages) == 0
 
@@ -153,7 +163,9 @@ def test_delivery_idempotency_and_retries_with_rate_limit() -> None:
         assert len(sender.messages) == 1
 
 
-def test_lifecycle_notifier_covers_live_progress_and_completed_without_duplicates() -> None:
+def test_lifecycle_notifier_covers_live_progress_and_completed_without_duplicates() -> (
+    None
+):
     engine, sym_id, strat_id = _setup_db()
     t0 = datetime(2026, 11, 24, 14, 0, tzinfo=UTC)
     with Session(engine) as session:
@@ -227,7 +239,12 @@ def test_lifecycle_notifier_covers_live_progress_and_completed_without_duplicate
         assert "TRADE IS NOW LIVE" in sender.messages[-1][1]
         assert sender.messages[-1][2] == ()
         assert sender.reply_ids[-1] == ("message", 42, 1001)
-        assert notifier.process_pending(session, current_bid=Decimal("2651.50"), now=t0 + timedelta(minutes=11)) == 0
+        assert (
+            notifier.process_pending(
+                session, current_bid=Decimal("2651.50"), now=t0 + timedelta(minutes=11)
+            )
+            == 0
+        )
 
         # 2. TP1 reached + Break-even + TP2 reached + Closed WIN
         session.add_all(
@@ -259,16 +276,18 @@ def test_lifecycle_notifier_covers_live_progress_and_completed_without_duplicate
         trade.closed_at = t0 + timedelta(minutes=45)
         session.commit()
 
-        sent_after_close = notifier.process_pending(session, now=t0 + timedelta(minutes=46))
+        sent_after_close = notifier.process_pending(
+            session, now=t0 + timedelta(minutes=46)
+        )
         assert sent_after_close == 3  # TP1, TP2, TRADE_COMPLETED
         assert any("TAKE PROFIT 1 REACHED" in m[1] for m in sender.messages)
         assert any("TRADE COMPLETED" in m[1] for m in sender.messages)
-        # All 4 lifecycle replies (LIVE, TP1, TP2, COMPLETED) must point to original message 1001
+        # All 4 lifecycle replies (LIVE, TP1, TP2, COMPLETED) point to msg 1001
         assert all(reply_id == 1001 for _, _, reply_id in sender.reply_ids[1:])
         assert all(btns == () for _, _, btns in sender.messages[1:])
 
 
-def test_daily_weekly_reports_exclude_rejected_open_and_respect_casablanca_timezone() -> None:
+def test_daily_weekly_reports_exclude_rejected_open_and_respect_casablanca_tz() -> None:
     engine, sym_id, strat_id = _setup_db()
     # 2026-11-27 is a Friday; 22:30 Africa/Casablanca local time
     casablanca_tz = resolve_timezone("Africa/Casablanca")
@@ -402,9 +421,11 @@ def test_daily_weekly_reports_exclude_rejected_open_and_respect_casablanca_timez
         assert weekly.total_trades == 1
         assert weekly.net_pips == Decimal("75.0")
 
-        # Scheduler runs both daily (22:00) and weekly (Friday 22:05) at 22:30 Casablanca
+        # Scheduler runs daily (22:00) and weekly (Fri 22:05) at 22:30 Casablanca
         sender = RecordingBrandedSender()
-        manager = NotificationDeliveryManager(sender, TelegramAuthorization({42}), sleeper=lambda _: None)
+        manager = NotificationDeliveryManager(
+            sender, TelegramAuthorization({42}), sleeper=lambda _: None
+        )
         scheduler = NotificationScheduler(manager, (42,))
         pref = NotificationPreferenceRepository().get_or_create(session)
         pref.timezone = "Africa/Casablanca"
@@ -413,9 +434,12 @@ def test_daily_weekly_reports_exclude_rejected_open_and_respect_casablanca_timez
         pref.weekly_report_time = "22:05"
         session.commit()
 
-        # 22:30 Africa/Casablanca -> both daily (22:00) and weekly (Friday 22:05) are due
+        # 22:30 Africa/Casablanca -> daily (22:00) and weekly (Fri 22:05) are due
         assert scheduler.run_due_reports(session, now=friday_utc) == 2
-        assert scheduler.run_due_reports(session, now=friday_utc + timedelta(minutes=5)) == 0
+        assert (
+            scheduler.run_due_reports(session, now=friday_utc + timedelta(minutes=5))
+            == 0
+        )
         assert any("DAILY TRADING REPORT" in m[1] for m in sender.messages)
         assert any("WEEKLY TRADING REPORT" in m[1] for m in sender.messages)
 
@@ -424,7 +448,9 @@ def test_casablanca_timezone_bounds() -> None:
     target_day = datetime(2026, 11, 24).date()
     start_utc, end_utc = local_day_utc_bounds(target_day, "Africa/Casablanca")
     assert end_utc - start_utc == timedelta(hours=24)
-    expected_start = datetime(2026, 11, 24, 0, 0, tzinfo=resolve_timezone("Africa/Casablanca")).astimezone(UTC)
+    expected_start = datetime(
+        2026, 11, 24, 0, 0, tzinfo=resolve_timezone("Africa/Casablanca")
+    ).astimezone(UTC)
     assert start_utc == expected_start
 
 

@@ -1,9 +1,9 @@
-"""Unit tests for the Loss Learning Engine, Pattern Detection, Shadow Mode, and TP/SL Backtesting."""
+"""Unit tests for Loss Learning Engine, Pattern Detection, Shadow Mode, and Backtest."""
 
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+
 import pandas as pd
-import pytest
 
 from app.learning.loss_analyzer import ForensicLossAnalyzer
 from app.learning.parameter_advisor import ParameterAdvisor
@@ -13,17 +13,21 @@ from app.learning.tp_sl_backtester import TpSlBacktestEngine
 from app.learning.types import ForensicLossReport
 
 
-def _create_sample_candles(start_time: datetime, count: int = 20, base_price: float = 3870.0) -> pd.DataFrame:
+def _create_sample_candles(
+    start_time: datetime, count: int = 20, base_price: float = 3870.0
+) -> pd.DataFrame:
     rows = []
     for i in range(count):
         t = start_time + timedelta(minutes=15 * i)
-        rows.append({
-            "open_time": t,
-            "open": base_price + i * 0.5,
-            "high": base_price + i * 0.5 + 2.0,
-            "low": base_price + i * 0.5 - 2.0,
-            "close": base_price + i * 0.5 + 0.2,
-        })
+        rows.append(
+            {
+                "open_time": t,
+                "open": base_price + i * 0.5,
+                "high": base_price + i * 0.5 + 2.0,
+                "low": base_price + i * 0.5 - 2.0,
+                "close": base_price + i * 0.5 + 0.2,
+            }
+        )
     df = pd.DataFrame(rows)
     df.set_index("open_time", inplace=True)
     return df
@@ -34,7 +38,9 @@ def test_forensic_loss_analyzer_classifies_illiquid_hours() -> None:
     # Trade opened at 22:00 UTC (rollover window)
     opened = datetime(2026, 11, 12, 22, 0, tzinfo=UTC)
     closed = datetime(2026, 11, 12, 23, 0, tzinfo=UTC)
-    candles = _create_sample_candles(opened - timedelta(hours=4), count=30, base_price=3874.70)
+    candles = _create_sample_candles(
+        opened - timedelta(hours=4), count=30, base_price=3874.70
+    )
 
     report = analyzer.analyze_trade(
         trade_id="trade-1",
@@ -62,7 +68,9 @@ def test_forensic_loss_analyzer_classifies_weekend_hold() -> None:
     # Friday 20:00 UTC to Sunday 23:00 UTC (> 48 hours hold)
     opened = datetime(2026, 11, 13, 20, 0, tzinfo=UTC)  # Friday
     closed = datetime(2026, 11, 15, 23, 0, tzinfo=UTC)  # Sunday night
-    candles = _create_sample_candles(opened - timedelta(hours=2), count=15, base_price=3875.0)
+    candles = _create_sample_candles(
+        opened - timedelta(hours=2), count=15, base_price=3875.0
+    )
 
     report = analyzer.analyze_trade(
         trade_id="trade-2",
@@ -198,8 +206,20 @@ def test_shadow_mode_evaluation_and_rollback() -> None:
     engine.deploy_shadow_candidate("candidate-v2")
 
     # Production vs shadow trade returns
-    prod_r = [Decimal("0.40"), Decimal("-1.00"), Decimal("-1.00"), Decimal("0.40"), Decimal("-1.00")]
-    shadow_r = [Decimal("0.40"), Decimal("0.00"), Decimal("-1.00"), Decimal("0.80"), Decimal("-1.00")]
+    prod_r = [
+        Decimal("0.40"),
+        Decimal("-1.00"),
+        Decimal("-1.00"),
+        Decimal("0.40"),
+        Decimal("-1.00"),
+    ]
+    shadow_r = [
+        Decimal("0.40"),
+        Decimal("0.00"),
+        Decimal("-1.00"),
+        Decimal("0.80"),
+        Decimal("-1.00"),
+    ]
 
     result = engine.evaluate_shadow_performance(
         candidate_id="candidate-v2",

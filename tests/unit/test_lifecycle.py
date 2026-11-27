@@ -21,9 +21,9 @@ class MemoryStore:
         self.record = record
 
 
-def _service(status: SignalStatus = SignalStatus.SENT) -> tuple[
-    SignalLifecycleService, MemoryStore
-]:
+def _service(
+    status: SignalStatus = SignalStatus.SENT,
+) -> tuple[SignalLifecycleService, MemoryStore]:
     signal_id = uuid4()
     store = MemoryStore(
         SignalRecord(signal_id, status, datetime.now(UTC) + timedelta(hours=1))

@@ -5,7 +5,7 @@ from pathlib import Path
 
 
 def test_codebase_contains_no_order_send_or_auto_execution_calls() -> None:
-    """Scan all Python files in app/ to verify no MT5 order execution APIs are called."""
+    """Scan all Python files in app/ to verify no MT5 order execution APIs are used."""
     app_dir = Path(__file__).resolve().parents[2] / "app"
     assert app_dir.is_dir()
 
@@ -23,6 +23,8 @@ def test_codebase_contains_no_order_send_or_auto_execution_calls() -> None:
         tree = ast.parse(content, filename=str(py_file))
         for node in ast.walk(tree):
             if isinstance(node, ast.Attribute) and node.attr in forbidden_attributes:
-                violations.append(f"{py_file.name}:{node.lineno} calls forbidden attribute '{node.attr}'")
+                violations.append(
+                    f"{py_file.name}:{node.lineno} calls forbidden '{node.attr}'"
+                )
 
     assert not violations, f"Forbidden order execution APIs detected: {violations}"

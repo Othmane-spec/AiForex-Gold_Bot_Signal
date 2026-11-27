@@ -82,9 +82,7 @@ def test_facade_authorizes_and_delegates_without_sql_surface() -> None:
 
 
 def test_bearer_authorizer_requires_token_and_scope() -> None:
-    authorizer = BearerTokenAuthorizer(
-        "expected", frozenset({"read:market"})
-    )
+    authorizer = BearerTokenAuthorizer("expected", frozenset({"read:market"}))
 
     with pytest.raises(PermissionError, match="authentication required"):
         authorizer.require_scope("read:market")
@@ -103,9 +101,7 @@ def test_facade_audits_success_and_denial() -> None:
 
     facade.get_current_price("XAUUSD")
 
-    assert sink.events == [
-        MCPAuditEvent("get_current_price", "read:market", "success")
-    ]
+    assert sink.events == [MCPAuditEvent("get_current_price", "read:market", "success")]
 
 
 def test_facade_audits_denied_call() -> None:
@@ -115,6 +111,4 @@ def test_facade_audits_denied_call() -> None:
     with pytest.raises(PermissionError):
         facade.get_current_price("XAUUSD")
 
-    assert sink.events == [
-        MCPAuditEvent("get_current_price", "read:market", "denied")
-    ]
+    assert sink.events == [MCPAuditEvent("get_current_price", "read:market", "denied")]

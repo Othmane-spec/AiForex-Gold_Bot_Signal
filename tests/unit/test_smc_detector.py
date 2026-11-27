@@ -1,12 +1,11 @@
 """Unit tests for Smart Money Concepts (SMC) deterministic detector."""
 
 from datetime import UTC, datetime, timedelta
+
 import pandas as pd
-import pytest
 
 from app.analysis.smc_detector import (
     detect_displacement,
-    detect_equal_highs_lows,
     detect_fair_value_gaps,
     detect_liquidity_sweep,
     detect_market_structure_shift,
@@ -17,17 +16,17 @@ def make_sample_ohlc(rows: list[tuple[float, float, float, float]]) -> pd.DataFr
     """Helper to generate candle DataFrame with UTC timestamps."""
     start = datetime(2026, 1, 1, 0, 0, tzinfo=UTC)
     records = []
-    for i, (o, h, l, c) in enumerate(rows):
+    for _i, (o, h, low_val, c) in enumerate(rows):
         records.append(
             {
                 "open": o,
                 "high": h,
-                "low": l,
+                "low": low_val,
                 "close": c,
                 "tick_volume": 100,
             }
         )
-    index = [start + timedelta(minutes=15 * i) for i in range(len(rows))]
+    index = [start + timedelta(minutes=15 * j) for j in range(len(rows))]
     return pd.DataFrame(records, index=pd.DatetimeIndex(index))
 
 

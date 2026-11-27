@@ -83,9 +83,9 @@ def test_notification_contains_distinct_manual_actions() -> None:
 
 
 def test_unauthorized_callback_is_rejected() -> None:
-    result = CallbackHandler(
-        TelegramAuthorization({42}), FakeLifecycle()
-    ).handle(7, f"signal:{uuid4()}:accept")
+    result = CallbackHandler(TelegramAuthorization({42}), FakeLifecycle()).handle(
+        7, f"signal:{uuid4()}:accept"
+    )
 
     assert not result.accepted
     assert result.reason == "unauthorized user"
@@ -94,9 +94,9 @@ def test_unauthorized_callback_is_rejected() -> None:
 def test_callback_delegates_acceptance_without_implying_execution() -> None:
     lifecycle = FakeLifecycle()
     signal_id = uuid4()
-    result = CallbackHandler(
-        TelegramAuthorization({42}), lifecycle
-    ).handle(42, f"signal:{signal_id}:accept")
+    result = CallbackHandler(TelegramAuthorization({42}), lifecycle).handle(
+        42, f"signal:{signal_id}:accept"
+    )
 
     assert result.accepted
     assert lifecycle.actions == [("accept", "42")]
@@ -106,9 +106,9 @@ def test_callback_delegates_acceptance_without_implying_execution() -> None:
 def test_report_closed_callback_defers_until_details_are_collected() -> None:
     lifecycle = FakeLifecycle()
     signal_id = uuid4()
-    result = CallbackHandler(
-        TelegramAuthorization({42}), lifecycle
-    ).handle(42, f"signal:{signal_id}:report_closed")
+    result = CallbackHandler(TelegramAuthorization({42}), lifecycle).handle(
+        42, f"signal:{signal_id}:report_closed"
+    )
 
     assert result.accepted
     assert result.signal_id == signal_id
@@ -149,17 +149,15 @@ def test_close_details_are_parsed_and_validated() -> None:
 
 def test_invalid_callback_is_rejected() -> None:
     with pytest.raises(PermissionError):
-        service = SignalNotificationService(
-            FakeSender(), TelegramAuthorization({42})
-        )
+        service = SignalNotificationService(FakeSender(), TelegramAuthorization({42}))
         service.send_signal(7, _signal())
 
 
 def test_empty_telegram_token_is_rejected_before_optional_import() -> None:
     with pytest.raises(ValueError, match="must not be empty"):
-        create_telegram_application("", CallbackHandler(
-            TelegramAuthorization({42}), FakeLifecycle()
-        ))
+        create_telegram_application(
+            "", CallbackHandler(TelegramAuthorization({42}), FakeLifecycle())
+        )
 
 
 def test_command_authorization_replies_without_telegram_dependency() -> None:
@@ -180,22 +178,21 @@ def test_command_authorization_replies_without_telegram_dependency() -> None:
         message = Message()
 
     update = Update()
-    result = asyncio.run(
-        _authorized_user_id(update, TelegramAuthorization({42}))
-    )
+    result = asyncio.run(_authorized_user_id(update, TelegramAuthorization({42})))
 
     assert result is None
     assert update.message.replies == ["Unauthorized user."]
 
 
 def test_notification_service_retries_transient_failure() -> None:
-    from app.telegram.notifications import TelegramDeliveryError
 
     attempts = 0
     sleeps: list[float] = []
 
     class FlakySender:
-        def send_message(self, chat_id: int, text: str, buttons: tuple[str, ...]) -> None:
+        def send_message(
+            self, chat_id: int, text: str, buttons: tuple[str, ...]
+        ) -> None:
             nonlocal attempts
             attempts += 1
             if attempts == 1:
@@ -220,7 +217,9 @@ def test_notification_service_raises_delivery_error_after_all_retries() -> None:
     attempts = 0
 
     class FailingSender:
-        def send_message(self, chat_id: int, text: str, buttons: tuple[str, ...]) -> None:
+        def send_message(
+            self, chat_id: int, text: str, buttons: tuple[str, ...]
+        ) -> None:
             nonlocal attempts
             attempts += 1
             raise ConnectionError("persistent telegram downtime")

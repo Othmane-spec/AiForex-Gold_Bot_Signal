@@ -76,9 +76,7 @@ def test_bearish_pullback_produces_sell_candidate() -> None:
 
 
 def test_unavailable_news_fails_closed() -> None:
-    result = _engine().evaluate(
-        "trend_pullback", _context(news_status="UNAVAILABLE")
-    )
+    result = _engine().evaluate("trend_pullback", _context(news_status="UNAVAILABLE"))
 
     assert result.decision == "NO_TRADE"
     assert "news" in result.reason
