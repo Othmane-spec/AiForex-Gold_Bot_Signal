@@ -3,7 +3,7 @@
 import logging
 from html import escape
 from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Protocol, cast, runtime_checkable
 
 logger = logging.getLogger(__name__)
 
@@ -15,7 +15,9 @@ TELEGRAM_PHOTO_CAPTION_LIMIT = 1024
 class BrandedTelegramSender(Protocol):
     """Extended sender protocol supporting photo + HTML caption."""
 
-    def send_message(self, chat_id: int, text: str, buttons: tuple[str, ...]) -> None: ...
+    def send_message(
+        self, chat_id: int, text: str, buttons: tuple[str, ...]
+    ) -> int | None: ...
 
     def send_photo(
         self,
@@ -23,7 +25,7 @@ class BrandedTelegramSender(Protocol):
         photo_path: Path,
         caption: str,
         buttons: tuple[str, ...] = (),
-    ) -> None: ...
+    ) -> int | None: ...
 
 
 class TelegramBrandingService:
@@ -62,7 +64,11 @@ class TelegramBrandingService:
             if reply_to_message_id is not None
             else {}
         )
-        if include_logo and self.logo_available and isinstance(sender, BrandedTelegramSender):
+        if (
+            include_logo
+            and self.logo_available
+            and isinstance(sender, BrandedTelegramSender)
+        ):
             assert self._logo_path is not None
             if len(html_text) <= TELEGRAM_PHOTO_CAPTION_LIMIT:
                 return sender.send_photo(
@@ -76,4 +82,6 @@ class TelegramBrandingService:
             )
             return sender.send_message(chat_id, html_text, buttons, **reply_kwargs)
 
-        return sender.send_message(chat_id, html_text, buttons, **reply_kwargs)
+        return cast(
+            int | None, sender.send_message(chat_id, html_text, buttons, **reply_kwargs)
+        )
