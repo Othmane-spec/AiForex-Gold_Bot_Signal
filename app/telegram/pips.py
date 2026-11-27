@@ -1,10 +1,10 @@
 """XAUUSD pip calculation, duration formatting, and timezone boundary helpers."""
 
 from datetime import UTC, date, datetime, time, timedelta, timezone, tzinfo
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import ROUND_HALF_UP, Decimal
 from zoneinfo import ZoneInfo
 
-# For XAUUSD (standard 2-decimal quote, point = 0.01), 1 pip = 0.10 USD move (10 points).
+# For XAUUSD (standard 2-decimal quote, point = 0.01), 1 pip = 0.10 USD (10 points).
 DEFAULT_XAUUSD_POINT = Decimal("0.01")
 DEFAULT_XAUUSD_PIP_SIZE = Decimal("0.10")
 
@@ -77,7 +77,9 @@ def format_duration(started_at: datetime | None, ended_at: datetime | None) -> s
     """Format human-readable duration between two timestamps."""
     if started_at is None or ended_at is None:
         return "N/A"
-    total_seconds = max(0, int((_as_utc(ended_at) - _as_utc(started_at)).total_seconds()))
+    total_seconds = max(
+        0, int((_as_utc(ended_at) - _as_utc(started_at)).total_seconds())
+    )
     days, rem = divmod(total_seconds, 86400)
     hours, rem = divmod(rem, 3600)
     minutes, _ = divmod(rem, 60)
@@ -91,7 +93,7 @@ def format_duration(started_at: datetime | None, ended_at: datetime | None) -> s
 
 
 def resolve_timezone(tz_name: str) -> tzinfo:
-    """Return a validated ZoneInfo instance, falling back safely to UTC+1 Casablanca or UTC."""
+    """Return a validated ZoneInfo instance, falling back to UTC+1 or UTC."""
     try:
         return ZoneInfo(tz_name)
     except Exception:
@@ -111,7 +113,9 @@ def local_day_utc_bounds(target_date: date, tz_name: str) -> tuple[datetime, dat
     return local_start.astimezone(UTC), local_end.astimezone(UTC)
 
 
-def local_week_utc_bounds(anchor_date: date, tz_name: str) -> tuple[date, date, datetime, datetime]:
+def local_week_utc_bounds(
+    anchor_date: date, tz_name: str
+) -> tuple[date, date, datetime, datetime]:
     """Return (monday_date, friday_date, start_utc, end_utc) for the trading week."""
     tz = resolve_timezone(tz_name)
     monday = anchor_date - timedelta(days=anchor_date.weekday())
