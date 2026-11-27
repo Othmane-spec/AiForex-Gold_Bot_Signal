@@ -25,7 +25,9 @@ logger = logging.getLogger(__name__)
 class TelegramRateLimitError(RuntimeError):
     """Raised when Telegram returns HTTP 429 with an explicit Retry-After delay."""
 
-    def __init__(self, retry_after_seconds: float, message: str = "Telegram rate limit") -> None:
+    def __init__(
+        self, retry_after_seconds: float, message: str = "Telegram rate limit"
+    ) -> None:
         super().__init__(message)
         self.retry_after_seconds = retry_after_seconds
 
@@ -80,7 +82,7 @@ class NotificationPreferenceRepository:
 
 
 class NotificationDeliveryManager:
-    """Deliver Telegram messages with idempotency, rate limiting, retries, and DB audit."""
+    """Deliver Telegram messages with idempotency, rate limits, retries, and audit."""
 
     def __init__(
         self,
@@ -208,7 +210,9 @@ class NotificationDeliveryManager:
             except TelegramRateLimitError as exc:
                 last_error = exc
                 if attempt <= self._retries:
-                    self._sleeper(max(exc.retry_after_seconds, self._retry_delay_seconds))
+                    self._sleeper(
+                        max(exc.retry_after_seconds, self._retry_delay_seconds)
+                    )
             except Exception as exc:
                 last_error = exc
                 if attempt <= self._retries:
@@ -219,7 +223,8 @@ class NotificationDeliveryManager:
         record.last_error = str(last_error) if last_error else "unknown error"
         session.flush()
         logger.error(
-            "telegram_notification_failed event_key=%s event_type=%s chat_id=%s error=%s",
+            "telegram_notification_failed event_key=%s "
+            "event_type=%s chat_id=%s error=%s",
             task.event_key,
             task.event_type,
             task.chat_id,
@@ -233,7 +238,7 @@ class NotificationDeliveryManager:
         signal_id: UUID,
         chat_id: int,
     ) -> int | None:
-        """Return the stored Telegram message_id for the exact originating signal and chat."""
+        """Return stored Telegram message_id for originating signal and chat."""
         return session.scalar(
             select(NotificationDelivery.telegram_message_id).where(
                 NotificationDelivery.signal_id == signal_id,
@@ -260,7 +265,9 @@ class NotificationDeliveryManager:
                         self.deliver(session, item)
                         session.commit()
                 except Exception:
-                    logger.exception("background telegram delivery error for %s", item.event_key)
+                    logger.exception(
+                        "background telegram delivery error for %s", item.event_key
+                    )
                 finally:
                     self._queue.task_done()
 
