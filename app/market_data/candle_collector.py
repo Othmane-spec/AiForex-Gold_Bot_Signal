@@ -61,9 +61,7 @@ class CandleCollector:
 
         normalized: list[Candle] = []
         for row in rows:
-            open_time = CandleCollector._timestamp(
-                CandleCollector._field(row, "time")
-            )
+            open_time = CandleCollector._timestamp(CandleCollector._field(row, "time"))
             explicit_completion = CandleCollector._field(
                 row, "is_complete", default=None
             )
