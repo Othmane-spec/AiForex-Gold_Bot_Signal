@@ -1,6 +1,5 @@
 """Pullback detection and momentum confirmation for M15 execution."""
 
-import numpy as np
 import pandas as pd
 
 from app.analysis.indicators import IndicatorConfig
@@ -50,7 +49,7 @@ def detect_m15_pullback(
     tolerance = float(atr_val)
 
     if structure.trend == "BULLISH":
-        # Price pulled back towards EMA50: low penetrated or came within tolerance of EMA50,
+        # Price pulled back towards EMA50: low penetrated or came near EMA50,
         # but close is not collapsed far below EMA50
         near_ema = (low <= ema_val + 0.5 * tolerance) and (close >= ema_val - tolerance)
         near_support = False
@@ -60,9 +59,11 @@ def detect_m15_pullback(
         return bool(near_ema or near_support)
 
     if structure.trend == "BEARISH":
-        # Price pulled back towards EMA50: high penetrated or came within tolerance of EMA50,
+        # Price pulled back towards EMA50: high penetrated or came near EMA50,
         # but close is not collapsed far above EMA50
-        near_ema = (high >= ema_val - 0.5 * tolerance) and (close <= ema_val + tolerance)
+        near_ema = (high >= ema_val - 0.5 * tolerance) and (
+            close <= ema_val + tolerance
+        )
         near_resistance = False
         if structure.resistance is not None:
             near_resistance = abs(close - structure.resistance) <= tolerance
@@ -110,11 +111,7 @@ def detect_bullish_confirmation(
     ):
         return False
 
-    return bool(
-        rsi_val > 40.0
-        and macd_hist_curr > macd_hist_prev
-        and close >= ema_val
-    )
+    return bool(rsi_val > 40.0 and macd_hist_curr > macd_hist_prev and close >= ema_val)
 
 
 def detect_bearish_confirmation(
@@ -155,8 +152,4 @@ def detect_bearish_confirmation(
     ):
         return False
 
-    return bool(
-        rsi_val < 60.0
-        and macd_hist_curr < macd_hist_prev
-        and close <= ema_val
-    )
+    return bool(rsi_val < 60.0 and macd_hist_curr < macd_hist_prev and close <= ema_val)
