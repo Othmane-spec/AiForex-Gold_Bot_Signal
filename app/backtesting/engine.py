@@ -71,10 +71,14 @@ class BacktestEngine:
         )
         exit_price, closed_at, outcome = self._find_exit(future, signal)
         gross = (
-            (exit_price - executed_entry)
-            if signal.direction == "BUY"
-            else (executed_entry - exit_price)
-        ) * signal.volume * self._config.contract_size
+            (
+                (exit_price - executed_entry)
+                if signal.direction == "BUY"
+                else (executed_entry - exit_price)
+            )
+            * signal.volume
+            * self._config.contract_size
+        )
         commission = self._config.commission_per_volume * signal.volume
         pnl = gross - commission
         risk = (
@@ -160,9 +164,7 @@ class BacktestEngine:
         ).hexdigest()
 
     @staticmethod
-    def _data_fingerprint(
-        candles: pd.DataFrame, signals: list[BacktestSignal]
-    ) -> str:
+    def _data_fingerprint(candles: pd.DataFrame, signals: list[BacktestSignal]) -> str:
         payload = {
             "candles": [
                 [str(timestamp), *[str(value) for value in row]]
