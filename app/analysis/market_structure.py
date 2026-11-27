@@ -19,9 +19,7 @@ class MarketStructure:
     liquidity_sweep: str | None
 
 
-def confirmed_swings(
-    data: pd.DataFrame, left: int = 2, right: int = 2
-) -> pd.DataFrame:
+def confirmed_swings(data: pd.DataFrame, left: int = 2, right: int = 2) -> pd.DataFrame:
     """Mark swing highs/lows only after the required right-side confirmation."""
     if left <= 0 or right <= 0:
         raise ValueError("left and right windows must be positive")
@@ -33,13 +31,25 @@ def confirmed_swings(
 
     left_high_max = result["high"].shift(1).rolling(left, min_periods=left).max()
     right_high_max = (
-        result["high"].iloc[::-1].shift(1).rolling(right, min_periods=right).max().iloc[::-1]
+        result["high"]
+        .iloc[::-1]
+        .shift(1)
+        .rolling(right, min_periods=right)
+        .max()
+        .iloc[::-1]
     )
-    is_swing_high = (result["high"] >= left_high_max) & (result["high"] > right_high_max)
+    is_swing_high = (result["high"] >= left_high_max) & (
+        result["high"] > right_high_max
+    )
 
     left_low_min = result["low"].shift(1).rolling(left, min_periods=left).min()
     right_low_min = (
-        result["low"].iloc[::-1].shift(1).rolling(right, min_periods=right).min().iloc[::-1]
+        result["low"]
+        .iloc[::-1]
+        .shift(1)
+        .rolling(right, min_periods=right)
+        .min()
+        .iloc[::-1]
     )
     is_swing_low = (result["low"] <= left_low_min) & (result["low"] < right_low_min)
 
@@ -68,11 +78,7 @@ def analyze_structure(data: pd.DataFrame) -> MarketStructure:
     trend = "BULLISH" if bullish else "BEARISH" if bearish else "NEUTRAL"
     close = data["close"].iloc[-1]
     bos = (
-        "BULLISH"
-        if close > latest_high
-        else "BEARISH"
-        if close < latest_low
-        else None
+        "BULLISH" if close > latest_high else "BEARISH" if close < latest_low else None
     )
     choch = (
         "BEARISH"
