@@ -1,5 +1,7 @@
 """Final deterministic risk gate."""
 
+from decimal import Decimal
+
 from app.risk.position_sizing import calculate_position_size
 from app.risk.types import RiskAssessment, RiskContext
 from app.risk.validators import (
@@ -88,8 +90,13 @@ class RiskEngine:
                 entry_price=context.entry_price,
                 stop_loss=context.stop_loss,
                 specification=context.symbol_specification,
+                commission_per_lot=context.commission_per_lot,
+                slippage=context.slippage,
+                spread=(
+                    context.spread if context.include_spread_in_sizing else Decimal("0")
+                ),
             )
-        except ValueError as exc:
+        except (ValueError, ArithmeticError) as exc:
             return RiskAssessment(
                 accepted=False,
                 reasons=(str(exc),),
