@@ -26,4 +26,3 @@ class ProviderManager:
     def available(self) -> tuple[str, ...]:
         """Return configured provider names in registration order."""
         return tuple(self._providers)
-
