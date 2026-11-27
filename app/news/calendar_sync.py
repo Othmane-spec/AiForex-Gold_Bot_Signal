@@ -3,7 +3,6 @@
 import logging
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Any
 
 import pandas as pd
 from sqlalchemy.orm import Session
@@ -11,7 +10,7 @@ from sqlalchemy.orm import Session
 from app.database.repositories import EconomicEventRepository
 from app.news.fundamental_analyzer import GoldFundamentalAnalyzer
 from app.news.provider import EconomicNewsProvider, ForexFactoryCalendarProvider
-from app.news.risk_manager import NewsRiskConfig, NewsRiskManager
+from app.news.risk_manager import NewsRiskManager
 from app.news.types import (
     EconomicEventItem,
     GoldBias,
@@ -46,7 +45,9 @@ class CalendarSyncManager:
 
         repo = EconomicEventRepository(session)
         try:
-            fetched_items = self._provider.fetch_events(start_time, end_time, currency="USD")
+            fetched_items = self._provider.fetch_events(
+                start_time, end_time, currency="USD"
+            )
         except Exception as exc:
             logger.warning("News provider fetch failed: %s", exc)
             fetched_items = []
@@ -127,7 +128,7 @@ class CalendarSyncManager:
         m15_df: pd.DataFrame | None = None,
         session: Session | None = None,
     ) -> NewsRiskAssessment:
-        """Evaluate whether trading is currently allowed given news blackouts and stabilization."""
+        """Evaluate if trading is allowed given news blackouts and stabilization."""
         events_to_check: list[EconomicEventItem] = []
         if session is not None:
             # Query recent window from DB
