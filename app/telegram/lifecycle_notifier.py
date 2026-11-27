@@ -1,12 +1,12 @@
 """Automated trade lifecycle notifier for live, progress, and completed events."""
 
 import logging
+from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Iterable
 from uuid import UUID
 
-from sqlalchemy import exists, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.database.models.entities import (
@@ -16,6 +16,7 @@ from app.database.models.entities import (
     Signal,
     TradeExit,
 )
+from app.monitoring.metrics import TradingMetrics
 from app.telegram.delivery import (
     NotificationDeliveryManager,
     NotificationPreferenceRepository,
@@ -41,10 +42,12 @@ class TradeLifecycleNotifier:
         chat_ids: Iterable[int],
         *,
         pref_repo: NotificationPreferenceRepository | None = None,
+        metrics: TradingMetrics | None = None,
     ) -> None:
         self._delivery = delivery_manager
         self._chat_ids = tuple(chat_ids)
         self._pref_repo = pref_repo or NotificationPreferenceRepository()
+        self._metrics = metrics or TradingMetrics()
         # No longer needed – filter is now in SQL, kept for compat
         self._missing_reply_logged: set[tuple[UUID, int]] = set()
 
@@ -56,7 +59,7 @@ class TradeLifecycleNotifier:
         current_ask: Decimal | None = None,
         now: datetime | None = None,
     ) -> int:
-        """Inspect active and recently closed trades and send any unseen lifecycle alerts."""
+        """Inspect active/closed trades and send any unseen lifecycle alerts."""
         if not self._chat_ids:
             return 0
         current = now or datetime.now(UTC)
@@ -65,10 +68,9 @@ class TradeLifecycleNotifier:
             timezone_name=pref.timezone, language=pref.language
         )
 
-        # Only process signals that have an actual NEW_SIGNAL delivery record
-        # (i.e. were published via the new Telegram system and have a telegram_message_id).
-        # This permanently eliminates WARNING spam for pre-existing / simulated signals
-        # that were never sent through the notification pipeline.
+        # Only process signals with an actual NEW_SIGNAL delivery record (i.e.
+        # published via the new Telegram system with a telegram_message_id), eliminating
+        # WARNING spam for pre-existing / simulated signals never sent via pipeline.
         new_signal_subq = (
             select(NotificationDelivery.id)
             .where(
@@ -99,10 +101,9 @@ class TradeLifecycleNotifier:
                 signal.entry_max if signal.direction == "BUY" else signal.entry_min
             )
 
-            # Resolve original Telegram message_id per chat_id.
-            # The SQL query already guarantees a NEW_SIGNAL delivery exists for this signal,
-            # so a missing telegram_message_id here means it was sent but the message_id
-            # was not captured (e.g. API parse failure) — log once at WARNING, then skip.
+            # Resolve original Telegram message_id per chat_id. The SQL query already
+            # guarantees a NEW_SIGNAL delivery exists, so a missing message_id means
+            # it was not captured (e.g. parse failure) — log once at WARNING, then skip.
             chat_reply_ids: dict[int, int] = {}
             for chat_id in self._chat_ids:
                 orig_msg_id = self._delivery.get_original_signal_message_id(
@@ -113,7 +114,7 @@ class TradeLifecycleNotifier:
                     if key not in self._missing_reply_logged:
                         self._missing_reply_logged.add(key)
                         logger.warning(
-                            "Signal %s was published to chat %s but telegram_message_id "
+                            "Signal %s published to chat %s but telegram_message_id "
                             "was not captured — lifecycle reply will be skipped.",
                             signal.id,
                             chat_id,
@@ -127,10 +128,11 @@ class TradeLifecycleNotifier:
             # 1. TRADE IS NOW LIVE (only once per activation)
             if trade.opened_at is not None and trade.status == "OPEN":
                 live_price = (
-                    (current_bid if signal.direction == "BUY" else current_ask)
-                    or entry_price
+                    current_bid if signal.direction == "BUY" else current_ask
+                ) or entry_price
+                floating_pips = calculate_pips(
+                    signal.direction, entry_price, live_price
                 )
-                floating_pips = calculate_pips(signal.direction, entry_price, live_price)
                 live_event = TradeLiveEvent(
                     signal_id=signal.id,
                     symbol="XAUUSD",
@@ -160,6 +162,9 @@ class TradeLifecycleNotifier:
                     )
                     if res == "SENT":
                         sent_count += 1
+                        self._metrics.lifecycle_events.labels(
+                            event_type="TRADE_LIVE"
+                        ).inc()
 
             # 2. TRADE PROGRESS (TP1 / TP2 / TP3 / BE / SL / PARTIAL)
             exits = session.scalars(
@@ -173,7 +178,7 @@ class TradeLifecycleNotifier:
             for exit_row in exits:
                 target_upper = exit_row.target.upper()
                 if target_upper == "SL" and trade.status == "CLOSED":
-                    # Handled cleanly by TRADE_COMPLETED to avoid double noise on pure SL close
+                    # Handled by TRADE_COMPLETED to avoid double noise on pure SL close
                     continue
                 label_map = {
                     "TP1": "TP1_REACHED",
@@ -189,7 +194,11 @@ class TradeLifecycleNotifier:
                     signal.direction, entry_price, exit_row.price
                 )
                 pos_status = (
-                    "CLOSED" if trade.status == "CLOSED" else "POSITION ACTIVE (BE PROTECTED)" if "TP1" in seen_targets else "POSITION ACTIVE"
+                    "CLOSED"
+                    if trade.status == "CLOSED"
+                    else "POSITION ACTIVE (BE PROTECTED)"
+                    if "TP1" in seen_targets
+                    else "POSITION ACTIVE"
                 )
                 progress_event = TradeProgressEvent(
                     signal_id=signal.id,
@@ -221,6 +230,9 @@ class TradeLifecycleNotifier:
                     )
                     if res == "SENT":
                         sent_count += 1
+                        self._metrics.lifecycle_events.labels(
+                            event_type="TRADE_PROGRESS"
+                        ).inc()
 
             # 3. TRADE COMPLETED
             if trade.status == "CLOSED" and trade.closed_at is not None:
@@ -229,7 +241,7 @@ class TradeLifecycleNotifier:
                 gross_pips = self._compute_weighted_pips(
                     signal.direction, entry_price, exits, fallback_exit=exit_price
                 )
-                # Net pips matches gross pips for simulated trades or reflects actual exit
+                # Net pips matches gross pips for simulated trades
                 net_pips = gross_pips
                 result_label = self._resolve_result_label(trade.outcome, exits)
                 completed_event = TradeCompletedEvent(
@@ -265,6 +277,9 @@ class TradeLifecycleNotifier:
                     )
                     if res == "SENT":
                         sent_count += 1
+                        self._metrics.lifecycle_events.labels(
+                            event_type="TRADE_COMPLETED"
+                        ).inc()
 
         # 4. LIVE SIGNAL ACTIVATION (before PerformanceTrade row exists)
         has_trade_subq = (
@@ -297,25 +312,32 @@ class TradeLifecycleNotifier:
             if not chat_reply_ids:
                 continue
 
-            entry_price = (
+            entry_price_val = (
                 signal.entry_max if signal.direction == "BUY" else signal.entry_min
             )
-            live_price = current_ask if signal.direction == "BUY" else current_bid
+            live_quote: Decimal | None = (
+                current_ask if signal.direction == "BUY" else current_bid
+            )
             activated_at: datetime | None = None
 
-            if live_price is not None:
-                if signal.entry_min <= live_price <= signal.entry_max:
+            if live_quote is not None:
+                if signal.entry_min <= live_quote <= signal.entry_max:
                     activated_at = current
                 elif (
-                    (current - signal.generated_at.astimezone(UTC) if signal.generated_at.tzinfo else current - signal.generated_at.replace(tzinfo=UTC))
-                    <= timedelta(minutes=20)
-                ):
+                    current - signal.generated_at.astimezone(UTC)
+                    if signal.generated_at.tzinfo
+                    else current - signal.generated_at.replace(tzinfo=UTC)
+                ) <= timedelta(minutes=20):
                     if (
                         signal.direction == "SELL"
-                        and signal.entry_min - Decimal("5.0") <= live_price <= signal.entry_max
+                        and signal.entry_min - Decimal("5.0")
+                        <= live_quote
+                        <= signal.entry_max
                     ) or (
                         signal.direction == "BUY"
-                        and signal.entry_min <= live_price <= signal.entry_max + Decimal("5.0")
+                        and signal.entry_min
+                        <= live_quote
+                        <= signal.entry_max + Decimal("5.0")
                     ):
                         activated_at = current
 
@@ -337,22 +359,27 @@ class TradeLifecycleNotifier:
                     .order_by(MarketCandle.open_time.asc())
                 ).all()
                 for c in candles:
-                    if c.low <= entry_price <= c.high:
-                        activated_at = max(gen_utc, c.open_time.astimezone(UTC) if c.open_time.tzinfo else c.open_time.replace(tzinfo=UTC))
+                    if c.low <= entry_price_val <= c.high:
+                        activated_at = max(
+                            gen_utc,
+                            c.open_time.astimezone(UTC)
+                            if c.open_time.tzinfo
+                            else c.open_time.replace(tzinfo=UTC),
+                        )
                         break
 
             if activated_at is None:
                 continue
 
-            effective_price = live_price if live_price is not None else entry_price
+            effective_price = live_quote if live_quote is not None else entry_price_val
             floating_pips = calculate_pips(
-                signal.direction, entry_price, effective_price
+                signal.direction, entry_price_val, effective_price
             )
             live_event = TradeLiveEvent(
                 signal_id=signal.id,
                 symbol="XAUUSD",
                 direction=signal.direction,
-                entry_price=entry_price,
+                entry_price=entry_price_val,
                 current_price=effective_price,
                 floating_pips=floating_pips,
                 activated_at=activated_at,
@@ -384,7 +411,7 @@ class TradeLifecycleNotifier:
     def _compute_weighted_pips(
         direction: str,
         entry_price: Decimal,
-        exits: list[TradeExit],
+        exits: Sequence[TradeExit],
         *,
         fallback_exit: Decimal,
     ) -> Decimal:
@@ -396,7 +423,7 @@ class TradeLifecycleNotifier:
         return total.quantize(Decimal("0.1"))
 
     @staticmethod
-    def _resolve_result_label(outcome: str, exits: list[TradeExit]) -> str:
+    def _resolve_result_label(outcome: str, exits: Sequence[TradeExit]) -> str:
         targets = [e.target.upper() for e in exits]
         if "TP3" in targets:
             return "TAKE PROFIT 3"
