@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from secrets import compare_digest
 from threading import Lock
-from typing import Annotated, Any
+from typing import Annotated, Any, cast
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
@@ -16,11 +16,8 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.database.models.entities import (
     EconomicEvent,
-    GoldFundamentalSentiment,
     MarketCandle,
     NewsImpactAnalysis,
-    NewsSignalCorrelation,
-    NewsTradingRestriction,
     NotificationDelivery,
     NotificationPreference,
     PerformanceTrade,
@@ -28,8 +25,6 @@ from app.database.models.entities import (
     Signal,
     Symbol,
     TradeExit,
-    TradeOutcome,
-    UserExecution,
 )
 from app.database.repositories import EconomicEventRepository
 from app.database.session import create_session_factory
@@ -41,6 +36,7 @@ from app.learning.strategy_optimizer import StrategyOptimizer
 from app.learning.tp_optimizer import TakeProfitOptimizer
 from app.learning.tp_sl_backtester import TpSlBacktestEngine
 from app.logging_config import get_recent_logs
+from app.monitoring.health import OperationalStatusService
 from app.performance.metrics import MetricTrade, calculate_metrics
 from app.telegram.authorization import TelegramAuthorization
 from app.telegram.branding import TelegramBrandingService
@@ -218,7 +214,6 @@ class DashboardSignalQualityReport(BaseModel):
     recommendation: str
 
 
-
 class DashboardLogEntry(BaseModel):
     """Safe operational log entry for the dashboard."""
 
@@ -249,7 +244,7 @@ class DashboardLossReport(BaseModel):
     sl_to_atr_ratio: Decimal
     primary_failure_factor: str
     contributing_factors: list[str]
-    evidence: dict
+    evidence: dict[str, Any]
 
 
 class DashboardPattern(BaseModel):
@@ -375,17 +370,43 @@ class DashboardNewsSummary(BaseModel):
     alignment_stats: dict[str, Any]
 
 
+class DashboardComponentHealth(BaseModel):
+    """Sanitized status of an operational subsystem."""
+
+    name: str
+    status: str
+    detail: str
+    details: dict[str, Any]
+
+
+class DashboardSystemHealth(BaseModel):
+    """Aggregated operational health across DB, MT5 data, AI, and Telegram."""
+
+    overall_status: str
+    checked_at: datetime
+    components: list[DashboardComponentHealth]
+
+
 def _require_dashboard_token(
     authorization: Annotated[str | None, Header()] = None,
 ) -> None:
     """Require the backend-configured dashboard token for every read."""
     configured = get_settings().dashboard_read_token
-    expected = (
-        f"Bearer {configured.get_secret_value()}" if configured is not None else ""
+    token_value = (
+        configured.get_secret_value().strip() if configured is not None else ""
     )
-    if configured is None or authorization is None or not compare_digest(
-        authorization, expected
+    if (
+        not token_value
+        or authorization is None
+        or not authorization.startswith("Bearer ")
     ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="dashboard authentication required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    provided_token = authorization[len("Bearer ") :]
+    if not provided_token or not compare_digest(provided_token, token_value):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="dashboard authentication required",
@@ -394,7 +415,7 @@ def _require_dashboard_token(
 
 
 class SimpleTTLCache:
-    """Thread-safe in-memory cache with time-to-live for read-only dashboard endpoints."""
+    """Thread-safe in-memory cache with TTL for read-only dashboard endpoints."""
 
     def __init__(self, default_ttl_seconds: float = 20.0) -> None:
         self._default_ttl = default_ttl_seconds
@@ -441,6 +462,12 @@ def list_signals(
     deduplicate: Annotated[bool, Query()] = True,
 ) -> DashboardSignalPage:
     """Return sanitized signals with optional deduplication."""
+    norm_status = status_filter.upper() if status_filter else "ALL"
+    cache_key = f"signals:{limit}:{offset}:{norm_status}:{deduplicate}"
+    cached = _dashboard_cache.get(cache_key)
+    if cached is not None:
+        return cast(DashboardSignalPage, cached)
+
     session = _dashboard_session()
     try:
         base_query = (
@@ -448,8 +475,8 @@ def list_signals(
             .join(Symbol, Signal.symbol_id == Symbol.id)
             .outerjoin(RiskAssessment, RiskAssessment.signal_id == Signal.id)
         )
-        if status_filter and status_filter.upper() != "ALL":
-            base_query = base_query.where(Signal.status == status_filter.upper())
+        if norm_status != "ALL":
+            base_query = base_query.where(Signal.status == norm_status)
 
         base_query = base_query.order_by(Signal.generated_at.desc())
 
@@ -475,10 +502,15 @@ def list_signals(
             page_rows = deduped_rows[offset : offset + limit]
         else:
             count_stmt = select(func.count(Signal.id))
-            if status_filter and status_filter.upper() != "ALL":
-                count_stmt = count_stmt.where(Signal.status == status_filter.upper())
+            if norm_status != "ALL":
+                count_stmt = count_stmt.where(Signal.status == norm_status)
             total_count = session.scalar(count_stmt) or 0
-            page_rows = session.execute(base_query.limit(limit).offset(offset)).all()
+            if total_count == 0:
+                page_rows = []
+            else:
+                page_rows = list(
+                    session.execute(base_query.limit(limit).offset(offset)).all()
+                )
 
         items = [
             DashboardSignal(
@@ -499,12 +531,14 @@ def list_signals(
             )
             for signal, symbol, risk in page_rows
         ]
-        return DashboardSignalPage(
+        res = DashboardSignalPage(
             items=items,
             total=total_count,
             limit=limit,
             offset=offset,
         )
+        _dashboard_cache.set(cache_key, res, ttl_seconds=5.0)
+        return res
     finally:
         session.close()
 
@@ -526,7 +560,7 @@ def get_performance(
     cache_key = f"perf:{days}:{source}:{strategy}:{session_name}:{direction}:{outcome}"
     cached = _dashboard_cache.get(cache_key)
     if cached is not None:
-        return cached
+        return cast(DashboardPerformance, cached)
 
     session = _dashboard_session()
     try:
@@ -555,8 +589,18 @@ def get_performance(
         all_trades = [trade for trade, _ in rows]
 
         closed_trades = [
-            t for t in all_trades
-            if t.status == "CLOSED" and (t.closed_at is None or t.closed_at >= cutoff)
+            t
+            for t in all_trades
+            if t.status == "CLOSED"
+            and (
+                t.closed_at is None
+                or (
+                    t.closed_at.replace(tzinfo=UTC)
+                    if t.closed_at.tzinfo is None
+                    else t.closed_at
+                )
+                >= cutoff
+            )
         ]
         open_trades = sum(1 for t in all_trades if t.status == "OPEN")
         expired_signals = sum(1 for t in all_trades if t.status == "EXPIRED")
@@ -575,11 +619,22 @@ def get_performance(
         )
 
         total_pnl = sum(
-            (t.realized_pnl or (t.realized_r * Decimal("500") if t.realized_r is not None else Decimal("0")) for t in closed_trades),
+            (
+                t.realized_pnl
+                or (
+                    t.realized_r * Decimal("500")
+                    if t.realized_r is not None
+                    else Decimal("0")
+                )
+                for t in closed_trades
+            ),
             Decimal("0"),
         )
         average_r = (
-            sum((t.realized_r for t in closed_trades if t.realized_r is not None), Decimal("0"))
+            sum(
+                (t.realized_r for t in closed_trades if t.realized_r is not None),
+                Decimal("0"),
+            )
             / Decimal(total_closed)
             if total_closed
             else Decimal("0")
@@ -591,26 +646,58 @@ def get_performance(
         entered_ids = [t.id for t in entered_trades]
         exits_by_trade: dict[UUID, set[str]] = {}
         if entered_ids:
-            exits = session.scalars(select(TradeExit).where(TradeExit.performance_trade_id.in_(entered_ids))).all()
+            exits = session.scalars(
+                select(TradeExit).where(TradeExit.performance_trade_id.in_(entered_ids))
+            ).all()
             for e in exits:
                 exits_by_trade.setdefault(e.performance_trade_id, set()).add(e.target)
 
-        tp1_count = sum(1 for tid in entered_ids if "TP1" in exits_by_trade.get(tid, set()))
-        tp2_count = sum(1 for tid in entered_ids if "TP2" in exits_by_trade.get(tid, set()))
-        tp3_count = sum(1 for tid in entered_ids if "TP3" in exits_by_trade.get(tid, set()))
-        sl_count = sum(1 for tid in entered_ids if "SL" in exits_by_trade.get(tid, set()))
+        tp1_count = sum(
+            1 for tid in entered_ids if "TP1" in exits_by_trade.get(tid, set())
+        )
+        tp2_count = sum(
+            1 for tid in entered_ids if "TP2" in exits_by_trade.get(tid, set())
+        )
+        tp3_count = sum(
+            1 for tid in entered_ids if "TP3" in exits_by_trade.get(tid, set())
+        )
+        sl_count = sum(
+            1 for tid in entered_ids if "SL" in exits_by_trade.get(tid, set())
+        )
 
-        tp1_hit_rate = (Decimal(tp1_count) / Decimal(total_entered) * Decimal("100")) if total_entered else Decimal("0")
-        tp2_hit_rate = (Decimal(tp2_count) / Decimal(total_entered) * Decimal("100")) if total_entered else Decimal("0")
-        tp3_hit_rate = (Decimal(tp3_count) / Decimal(total_entered) * Decimal("100")) if total_entered else Decimal("0")
-        sl_hit_rate = (Decimal(sl_count) / Decimal(total_entered) * Decimal("100")) if total_entered else Decimal("0")
+        tp1_hit_rate = (
+            (Decimal(tp1_count) / Decimal(total_entered) * Decimal("100"))
+            if total_entered
+            else Decimal("0")
+        )
+        tp2_hit_rate = (
+            (Decimal(tp2_count) / Decimal(total_entered) * Decimal("100"))
+            if total_entered
+            else Decimal("0")
+        )
+        tp3_hit_rate = (
+            (Decimal(tp3_count) / Decimal(total_entered) * Decimal("100"))
+            if total_entered
+            else Decimal("0")
+        )
+        sl_hit_rate = (
+            (Decimal(sl_count) / Decimal(total_entered) * Decimal("100"))
+            if total_entered
+            else Decimal("0")
+        )
 
         daily_data: dict[str, dict[str, Decimal | int]] = {}
         for t in closed_trades:
             if t.closed_at:
                 day = t.closed_at.date().isoformat()
-                point = daily_data.setdefault(day, {"pnl": Decimal("0"), "wins": 0, "losses": 0})
-                pnl = t.realized_pnl or (t.realized_r * Decimal("500") if t.realized_r is not None else Decimal("0"))
+                point = daily_data.setdefault(
+                    day, {"pnl": Decimal("0"), "wins": 0, "losses": 0}
+                )
+                pnl = t.realized_pnl or (
+                    t.realized_r * Decimal("500")
+                    if t.realized_r is not None
+                    else Decimal("0")
+                )
                 point["pnl"] = point["pnl"] + pnl
                 if t.outcome in ("WIN", "PARTIAL_WIN"):
                     point["wins"] = point["wins"] + 1
@@ -631,37 +718,63 @@ def get_performance(
                 MetricTrade(
                     t.outcome,
                     t.realized_r or Decimal("0"),
-                    t.realized_pnl or (t.realized_r * Decimal("500") if t.realized_r is not None else None),
+                    t.realized_pnl
+                    or (
+                        t.realized_r * Decimal("500")
+                        if t.realized_r is not None
+                        else None
+                    ),
                 )
                 for t in closed_trades
             ]
         )
 
         # Unique setups clustering (deduplicating concurrent repeat signals)
-        unique_setups: list[dict] = []
-        for t in sorted(closed_trades, key=lambda x: x.opened_at or datetime.min.replace(tzinfo=UTC)):
+        unique_setups: list[dict[str, Any]] = []
+        for t in sorted(
+            closed_trades, key=lambda x: x.opened_at or datetime.min.replace(tzinfo=UTC)
+        ):
             sig = next((s for trade_obj, s in rows if trade_obj.id == t.id), None)
             direction_str = sig.direction if sig else "UNKNOWN"
             matched_setup = False
             for us in unique_setups:
-                time_diff = abs((t.opened_at - us["last_opened"]).total_seconds()) / 3600.0 if t.opened_at and us["last_opened"] else 999.0
+                time_diff = (
+                    abs((t.opened_at - us["last_opened"]).total_seconds()) / 3600.0
+                    if t.opened_at and us["last_opened"]
+                    else 999.0
+                )
                 if us["direction"] == direction_str and time_diff <= 2.5:
                     us["trades"].append(t)
                     us["last_opened"] = max(us["last_opened"], t.opened_at)
                     matched_setup = True
                     break
             if not matched_setup and t.opened_at:
-                unique_setups.append({
-                    "direction": direction_str,
-                    "first_opened": t.opened_at,
-                    "last_opened": t.opened_at,
-                    "trades": [t],
-                })
+                unique_setups.append(
+                    {
+                        "direction": direction_str,
+                        "first_opened": t.opened_at,
+                        "last_opened": t.opened_at,
+                        "trades": [t],
+                    }
+                )
 
         unique_count = len(unique_setups)
-        unique_wins = sum(1 for us in unique_setups if any(tr.outcome in ("WIN", "PARTIAL_WIN") for tr in us["trades"]))
-        unique_win_rate = (Decimal(unique_wins) / Decimal(unique_count) * Decimal("100")).quantize(Decimal("0.1")) if unique_count else Decimal("0")
-        unique_net_r = sum((us["trades"][0].realized_r or Decimal("0") for us in unique_setups), Decimal("0")).quantize(Decimal("0.01"))
+        unique_wins = sum(
+            1
+            for us in unique_setups
+            if any(tr.outcome in ("WIN", "PARTIAL_WIN") for tr in us["trades"])
+        )
+        unique_win_rate = (
+            (Decimal(unique_wins) / Decimal(unique_count) * Decimal("100")).quantize(
+                Decimal("0.1")
+            )
+            if unique_count
+            else Decimal("0")
+        )
+        unique_net_r = sum(
+            (us["trades"][0].realized_r or Decimal("0") for us in unique_setups),
+            Decimal("0"),
+        ).quantize(Decimal("0.01"))
 
         res = DashboardPerformance(
             days=days,
@@ -701,6 +814,7 @@ def get_performance(
 )
 def list_performance_trades(
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
     source: Annotated[str, Query()] = "ALL",
     strategy: Annotated[str | None, Query()] = None,
     session_name: Annotated[str | None, Query(alias="session")] = None,
@@ -719,6 +833,7 @@ def list_performance_trades(
             .where(Signal.status != "REJECTED")
             .order_by(PerformanceTrade.closed_at.desc().nullslast())
             .limit(limit)
+            .offset(offset)
         )
         if source != "ALL":
             query = query.where(PerformanceTrade.source == source)
@@ -735,17 +850,41 @@ def list_performance_trades(
         trade_ids = [t.id for t, _ in trades_with_signals]
         exits_by_trade: dict[UUID, set[str]] = {}
         if trade_ids:
-            exits = session.scalars(select(TradeExit).where(TradeExit.performance_trade_id.in_(trade_ids))).all()
+            exits = session.scalars(
+                select(TradeExit).where(TradeExit.performance_trade_id.in_(trade_ids))
+            ).all()
             for e in exits:
                 exits_by_trade.setdefault(e.performance_trade_id, set()).add(e.target)
 
         result: list[DashboardTrade] = []
         for trade, signal in trades_with_signals:
-            entry = trade.entry_price or (signal.entry_max if signal.direction == "BUY" else signal.entry_min)
-            risk = abs(entry - signal.stop_loss) if entry and signal.stop_loss else Decimal("0")
-            tp1 = signal.take_profit_1 or (entry + risk if signal.direction == "BUY" else entry - risk) if risk > 0 else None
-            tp2 = signal.take_profit_2 or signal.take_profit or (entry + 2 * risk if signal.direction == "BUY" else entry - 2 * risk) if risk > 0 else None
-            tp3 = signal.take_profit_3 or (entry + 3 * risk if signal.direction == "BUY" else entry - 3 * risk) if risk > 0 else None
+            entry = trade.entry_price or (
+                signal.entry_max if signal.direction == "BUY" else signal.entry_min
+            )
+            risk = (
+                abs(entry - signal.stop_loss)
+                if entry and signal.stop_loss
+                else Decimal("0")
+            )
+            tp1 = (
+                signal.take_profit_1
+                or (entry + risk if signal.direction == "BUY" else entry - risk)
+                if risk > 0
+                else None
+            )
+            tp2 = (
+                signal.take_profit_2
+                or signal.take_profit
+                or (entry + 2 * risk if signal.direction == "BUY" else entry - 2 * risk)
+                if risk > 0
+                else None
+            )
+            tp3 = (
+                signal.take_profit_3
+                or (entry + 3 * risk if signal.direction == "BUY" else entry - 3 * risk)
+                if risk > 0
+                else None
+            )
             trade_exits = exits_by_trade.get(trade.id, set())
 
             result.append(
@@ -767,7 +906,12 @@ def list_performance_trades(
                     tp2_hit="HIT" if "TP2" in trade_exits else "NOT HIT",
                     tp3_hit="HIT" if "TP3" in trade_exits else "NOT HIT",
                     sl_hit="HIT" if "SL" in trade_exits else "NOT HIT",
-                    realized_pnl=trade.realized_pnl or (trade.realized_r * Decimal("500") if trade.realized_r is not None else None),
+                    realized_pnl=trade.realized_pnl
+                    or (
+                        trade.realized_r * Decimal("500")
+                        if trade.realized_r is not None
+                        else None
+                    ),
                     realized_r=trade.realized_r,
                     opened_at=trade.opened_at,
                     closed_at=trade.closed_at,
@@ -791,7 +935,9 @@ def performance_breakdown(
     """Return strategy or session aggregates from persisted performance trades."""
     target_by = (group_by or by).lower()
     if target_by not in {"strategy", "session"}:
-        raise HTTPException(status_code=400, detail="breakdown must be strategy or session")
+        raise HTTPException(
+            status_code=400, detail="breakdown must be strategy or session"
+        )
     source = source.upper()
     if source not in {"ACTUAL", "SIMULATED", "ALL"}:
         raise HTTPException(status_code=400, detail="invalid performance source")
@@ -799,23 +945,31 @@ def performance_breakdown(
     cache_key = f"breakdown:{target_by}:{source}"
     cached = _dashboard_cache.get(cache_key)
     if cached is not None:
-        return cached
+        return cast(list[DashboardBreakdown], cached)
 
     session = _dashboard_session()
     try:
-        query = select(PerformanceTrade, Signal).join(
-            Signal, Signal.id == PerformanceTrade.signal_id
-        ).where(Signal.status != "REJECTED")
+        query = (
+            select(PerformanceTrade, Signal)
+            .join(Signal, Signal.id == PerformanceTrade.signal_id)
+            .where(Signal.status != "REJECTED")
+        )
         if source != "ALL":
             query = query.where(PerformanceTrade.source == source)
         rows = session.execute(query).all()
         grouped: dict[str, list[MetricTrade]] = {}
         for trade, signal in rows:
-            key = signal.strategy_name if target_by == "strategy" else signal.trading_session
+            key = (
+                signal.strategy_name
+                if target_by == "strategy"
+                else signal.trading_session
+            )
             if not key:
                 continue
             grouped.setdefault(key, []).append(
-                MetricTrade(trade.outcome, trade.realized_r or Decimal("0"), trade.realized_pnl)
+                MetricTrade(
+                    trade.outcome, trade.realized_r or Decimal("0"), trade.realized_pnl
+                )
             )
         result = []
         for key, trades in sorted(grouped.items()):
@@ -842,11 +996,15 @@ def performance_breakdown(
     response_model=list[DashboardLossReport],
     dependencies=[Depends(_require_dashboard_token)],
 )
-def get_loss_analysis() -> list[DashboardLossReport]:
-    """Return forensic investigation of all historical losing trades."""
-    cached = _dashboard_cache.get("learning:loss-analysis")
+def get_loss_analysis(
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> list[DashboardLossReport]:
+    """Return forensic investigation of historical losing trades (batched)."""
+    cache_key = f"learning:loss-analysis:{limit}:{offset}"
+    cached = _dashboard_cache.get(cache_key)
     if cached is not None:
-        return cached
+        return cast(list[DashboardLossReport], cached)
 
     session = _dashboard_session()
     try:
@@ -856,27 +1014,67 @@ def get_loss_analysis() -> list[DashboardLossReport]:
             .join(Symbol, Signal.symbol_id == Symbol.id)
             .where(PerformanceTrade.outcome == "LOSS", Signal.status != "REJECTED")
             .order_by(PerformanceTrade.opened_at.desc())
+            .limit(limit)
+            .offset(offset)
         )
         losing_trades = session.execute(query).all()
+        if not losing_trades:
+            _dashboard_cache.set(cache_key, [], ttl_seconds=30.0)
+            return []
+
+        now_utc = datetime.now(UTC)
+        symbol_ids = {signal.symbol_id for _, signal, _ in losing_trades}
+        trade_windows = [
+            (
+                (trade.opened_at or now_utc) - timedelta(hours=8),
+                trade.closed_at or now_utc,
+            )
+            for trade, _, _ in losing_trades
+        ]
+        min_start = min(start for start, _ in trade_windows)
+        max_end = max(end for _, end in trade_windows)
+
+        # Batch-load all relevant M15 candles in 1 query to avoid N+1 round-trips
+        all_candles = session.scalars(
+            select(MarketCandle)
+            .where(
+                MarketCandle.symbol_id.in_(symbol_ids),
+                MarketCandle.timeframe == "M15",
+                MarketCandle.open_time >= min_start,
+                MarketCandle.open_time <= max_end,
+            )
+            .order_by(MarketCandle.open_time.asc())
+        ).all()
+        candles_by_symbol: dict[UUID, list[MarketCandle]] = {}
+        for candle in all_candles:
+            candles_by_symbol.setdefault(candle.symbol_id, []).append(candle)
+
         analyzer = ForensicLossAnalyzer()
         reports: list[DashboardLossReport] = []
 
         import pandas as pd
-        for trade, signal, symbol in losing_trades:
-            candles_q = session.query(MarketCandle).filter(
-                MarketCandle.symbol_id == signal.symbol_id,
-                MarketCandle.timeframe == "M15",
-                MarketCandle.open_time >= (trade.opened_at - timedelta(hours=8) if trade.opened_at else datetime.now(UTC)),
-                MarketCandle.open_time <= (trade.closed_at or datetime.now(UTC)),
-            ).order_by(MarketCandle.open_time.asc()).all()
 
-            df = pd.DataFrame([{
-                "open": float(c.open),
-                "high": float(c.high),
-                "low": float(c.low),
-                "close": float(c.close),
-                "open_time": c.open_time,
-            } for c in candles_q])
+        for (trade, signal, symbol), (win_start, win_end) in zip(
+            losing_trades, trade_windows, strict=True
+        ):
+            candles_q = [
+                c
+                for c in candles_by_symbol.get(signal.symbol_id, ())
+                if win_start <= c.open_time <= win_end
+            ]
+
+            df = pd.DataFrame(
+                [
+                    {
+                        "open": float(c.open),
+                        "high": float(c.high),
+                        "low": float(c.low),
+                        "close": float(c.close),
+                        "open_time": c.open_time,
+                    }
+                    for c in candles_q
+                ]
+            )
             if not df.empty:
                 df.set_index("open_time", inplace=True)
 
@@ -887,8 +1085,8 @@ def get_loss_analysis() -> list[DashboardLossReport]:
                 direction=signal.direction,
                 strategy_name=signal.strategy_name or "MULTI_STRATEGY",
                 session_name=signal.trading_session or "UNKNOWN",
-                opened_at=trade.opened_at or datetime.now(UTC),
-                closed_at=trade.closed_at or datetime.now(UTC),
+                opened_at=trade.opened_at or now_utc,
+                closed_at=trade.closed_at or now_utc,
                 entry_price=Decimal(str(signal.entry_min)),
                 stop_loss=Decimal(str(signal.stop_loss)),
                 realized_r=trade.realized_r or Decimal("-1.0"),
@@ -917,7 +1115,7 @@ def get_loss_analysis() -> list[DashboardLossReport]:
                     evidence=rep.evidence,
                 )
             )
-        _dashboard_cache.set("learning:loss-analysis", reports, ttl_seconds=30.0)
+        _dashboard_cache.set(cache_key, reports, ttl_seconds=30.0)
         return reports
     finally:
         session.close()
@@ -932,10 +1130,11 @@ def get_loss_patterns() -> list[DashboardPattern]:
     """Return statistically aggregated loss patterns with support criteria."""
     cached = _dashboard_cache.get("learning:patterns")
     if cached is not None:
-        return cached
+        return cast(list[DashboardPattern], cached)
 
     loss_reports = get_loss_analysis()
     from app.learning.types import ForensicLossReport
+
     converted = [
         ForensicLossReport(
             trade_id=r.trade_id,
@@ -989,10 +1188,11 @@ def get_recommendations() -> list[DashboardRecommendation]:
     """Return bounded strategy recommendations requiring human validation."""
     cached = _dashboard_cache.get("learning:recommendations")
     if cached is not None:
-        return cached
+        return cast(list[DashboardRecommendation], cached)
 
     patterns = get_loss_patterns()
     from app.learning.types import DetectedPattern
+
     converted = [
         DetectedPattern(
             pattern_id=p.pattern_id,
@@ -1042,48 +1242,66 @@ def get_recommendations() -> list[DashboardRecommendation]:
     dependencies=[Depends(_require_dashboard_token)],
 )
 def get_backtest_scenarios() -> list[DashboardTpSlScenario]:
-    """Return scenario backtest grid comparing TP allocations and Trailing Stop approaches."""
+    """Return scenario backtest grid comparing TP allocations and Trailing Stop."""
     cached = _dashboard_cache.get("learning:backtest-scenarios")
     if cached is not None:
-        return cached
+        return cast(list[DashboardTpSlScenario], cached)
 
     session = _dashboard_session()
     try:
         import pandas as pd
+
         query = (
             select(PerformanceTrade, Signal, Symbol)
             .join(Signal, Signal.id == PerformanceTrade.signal_id)
             .join(Symbol, Signal.symbol_id == Symbol.id)
-            .where(Symbol.canonical_name == "XAUUSD", PerformanceTrade.status == "CLOSED", Signal.status != "REJECTED")
+            .where(
+                Symbol.canonical_name == "XAUUSD",
+                PerformanceTrade.status == "CLOSED",
+                Signal.status != "REJECTED",
+            )
         )
         trades = session.execute(query).all()
         trades_data = []
-        for trade, signal, symbol in trades:
-            candles_q = session.query(MarketCandle).filter(
-                MarketCandle.symbol_id == signal.symbol_id,
-                MarketCandle.timeframe == "M15",
-                MarketCandle.open_time >= (trade.opened_at or datetime.now(UTC)),
-                MarketCandle.open_time <= (trade.closed_at or datetime.now(UTC) + timedelta(hours=48)),
-            ).order_by(MarketCandle.open_time.asc()).all()
+        for trade, signal, _symbol in trades:
+            candles_q = (
+                session.query(MarketCandle)
+                .filter(
+                    MarketCandle.symbol_id == signal.symbol_id,
+                    MarketCandle.timeframe == "M15",
+                    MarketCandle.open_time >= (trade.opened_at or datetime.now(UTC)),
+                    MarketCandle.open_time
+                    <= (trade.closed_at or datetime.now(UTC) + timedelta(hours=48)),
+                )
+                .order_by(MarketCandle.open_time.asc())
+                .all()
+            )
 
-            df = pd.DataFrame([{
-                "open": float(c.open),
-                "high": float(c.high),
-                "low": float(c.low),
-                "close": float(c.close),
-                "open_time": c.open_time,
-            } for c in candles_q])
+            df = pd.DataFrame(
+                [
+                    {
+                        "open": float(c.open),
+                        "high": float(c.high),
+                        "low": float(c.low),
+                        "close": float(c.close),
+                        "open_time": c.open_time,
+                    }
+                    for c in candles_q
+                ]
+            )
             if not df.empty:
                 df.set_index("open_time", inplace=True)
 
-            trades_data.append({
-                "direction": signal.direction,
-                "entry": float(signal.entry_min),
-                "stop_loss": float(signal.stop_loss),
-                "outcome": trade.outcome,
-                "atr": 10.0,
-                "candles": df,
-            })
+            trades_data.append(
+                {
+                    "direction": signal.direction,
+                    "entry": float(signal.entry_min),
+                    "stop_loss": float(signal.stop_loss),
+                    "outcome": trade.outcome,
+                    "atr": 10.0,
+                    "candles": df,
+                }
+            )
 
         engine = TpSlBacktestEngine()
         scenarios = engine.run_scenarios(trades_data, {})
@@ -1112,7 +1330,6 @@ def get_backtest_scenarios() -> list[DashboardTpSlScenario]:
         session.close()
 
 
-
 @router.get(
     "/logs",
     response_model=list[DashboardLogEntry],
@@ -1138,7 +1355,7 @@ def get_tp_analytics() -> DashboardTpAnalyticsSummary:
     """Return in-depth empirical Take Profit and post-TP1 reversal analytics."""
     cached = _dashboard_cache.get("opt:tp-analytics")
     if cached is not None:
-        return cached
+        return cast(DashboardTpAnalyticsSummary, cached)
 
     session = _dashboard_session()
     try:
@@ -1173,7 +1390,7 @@ def get_strategy_benchmark() -> list[DashboardStrategyBenchmark]:
     """Return empirical strategy comparison across regimes and sessions."""
     cached = _dashboard_cache.get("opt:strategy-benchmark")
     if cached is not None:
-        return cached
+        return cast(list[DashboardStrategyBenchmark], cached)
 
     session = _dashboard_session()
     try:
@@ -1210,10 +1427,10 @@ def get_strategy_benchmark() -> list[DashboardStrategyBenchmark]:
     dependencies=[Depends(_require_dashboard_token)],
 )
 def get_score_calibration() -> DashboardSignalQualityReport:
-    """Return confidence score calibration curve, correlation, and risk rejection reasons."""
+    """Return score calibration curve, correlation, and risk rejection reasons."""
     cached = _dashboard_cache.get("opt:score-calibration")
     if cached is not None:
-        return cached
+        return cast(DashboardSignalQualityReport, cached)
 
     session = _dashboard_session()
     try:
@@ -1247,10 +1464,10 @@ def get_score_calibration() -> DashboardSignalQualityReport:
     dependencies=[Depends(_require_dashboard_token)],
 )
 def get_news_summary() -> DashboardNewsSummary:
-    """Return aggregated economic news summary, Gold sentiment, and active blackout restrictions."""
+    """Return aggregated economic news summary, Gold sentiment, and blackouts."""
     cached = _dashboard_cache.get("news:summary")
     if cached is not None:
-        return cached
+        return cast(DashboardNewsSummary, cached)
 
     session = _dashboard_session()
     try:
@@ -1360,9 +1577,15 @@ def get_news_summary() -> DashboardNewsSummary:
         correlations = repo.list_signal_correlations(limit=100)
         total_corr = len(correlations)
         aligned_count = sum(1 for c in correlations if c.alignment_status == "ALIGNED")
-        divergent_count = sum(1 for c in correlations if c.alignment_status == "DIVERGENT")
-        blocked_count = sum(1 for c in correlations if c.alignment_status == "BLOCKED_BY_NEWS")
-        neutral_count = sum(1 for c in correlations if c.alignment_status == "NEUTRAL_NEWS")
+        divergent_count = sum(
+            1 for c in correlations if c.alignment_status == "DIVERGENT"
+        )
+        blocked_count = sum(
+            1 for c in correlations if c.alignment_status == "BLOCKED_BY_NEWS"
+        )
+        neutral_count = sum(
+            1 for c in correlations if c.alignment_status == "NEUTRAL_NEWS"
+        )
 
         alignment_stats = {
             "total_correlated_signals": total_corr,
@@ -1370,8 +1593,12 @@ def get_news_summary() -> DashboardNewsSummary:
             "divergent_count": divergent_count,
             "blocked_count": blocked_count,
             "neutral_count": neutral_count,
-            "aligned_ratio_pct": round((aligned_count / total_corr * 100), 1) if total_corr > 0 else 0,
-            "blocked_ratio_pct": round((blocked_count / total_corr * 100), 1) if total_corr > 0 else 0,
+            "aligned_ratio_pct": round((aligned_count / total_corr * 100), 1)
+            if total_corr > 0
+            else 0,
+            "blocked_ratio_pct": round((blocked_count / total_corr * 100), 1)
+            if total_corr > 0
+            else 0,
         }
 
         res = DashboardNewsSummary(
@@ -1399,6 +1626,11 @@ def get_news_events(
     impact: Annotated[str | None, Query()] = None,
 ) -> list[DashboardEconomicEvent]:
     """Return upcoming economic calendar events with optional impact filtering."""
+    cache_key = f"news:events:{days}:{impact.upper() if impact else 'ALL'}"
+    cached = _dashboard_cache.get(cache_key)
+    if cached is not None:
+        return cast(list[DashboardEconomicEvent], cached)
+
     session = _dashboard_session()
     try:
         repo = EconomicEventRepository(session)
@@ -1407,7 +1639,7 @@ def get_news_events(
         db_events = repo.list_upcoming(
             now, window=timedelta(days=days), impact_levels=impact_levels
         )
-        return [
+        res = [
             DashboardEconomicEvent(
                 id=e.id,
                 event_key=e.event_key,
@@ -1423,6 +1655,8 @@ def get_news_events(
             )
             for e in db_events
         ]
+        _dashboard_cache.set(cache_key, res, ttl_seconds=15.0)
+        return res
     finally:
         session.close()
 
@@ -1434,12 +1668,16 @@ def get_news_events(
 )
 def get_news_restrictions() -> list[DashboardNewsRestriction]:
     """Return active and recent blackout restrictions."""
+    cached = _dashboard_cache.get("news:restrictions")
+    if cached is not None:
+        return cast(list[DashboardNewsRestriction], cached)
+
     session = _dashboard_session()
     try:
         repo = EconomicEventRepository(session)
         now = datetime.now(UTC)
         active = repo.get_active_restrictions(now)
-        return [
+        res = [
             DashboardNewsRestriction(
                 id=r.id,
                 event_title=None,
@@ -1453,6 +1691,8 @@ def get_news_restrictions() -> list[DashboardNewsRestriction]:
             )
             for r in active
         ]
+        _dashboard_cache.set("news:restrictions", res, ttl_seconds=15.0)
+        return res
     finally:
         session.close()
 
@@ -1574,11 +1814,15 @@ class NotificationHistoryResponse(BaseModel):
     failed_count: int
 
 
-def _build_settings_response(pref: NotificationPreference) -> NotificationSettingsResponse:
+def _build_settings_response(
+    pref: NotificationPreference,
+) -> NotificationSettingsResponse:
     settings = get_settings()
     chat_ids = settings.telegram_chat_ids or settings.telegram_allowed_user_ids
     logo_candidate = pref.logo_path or settings.telegram_logo_path
-    branding = TelegramBrandingService(logo_path=logo_candidate, brand_name=pref.brand_name)
+    branding = TelegramBrandingService(
+        logo_path=logo_candidate, brand_name=pref.brand_name
+    )
     return NotificationSettingsResponse(
         enable_new_signal=pref.enable_new_signal,
         enable_trade_live=pref.enable_trade_live,
@@ -1610,6 +1854,7 @@ def get_notification_settings() -> NotificationSettingsResponse:
     try:
         pref = NotificationPreferenceRepository().get_or_create(session)
         session.commit()
+        _dashboard_cache.clear()
         return _build_settings_response(pref)
     finally:
         session.close()
@@ -1631,6 +1876,7 @@ def update_notification_settings(
             setattr(pref, field_name, value)
         pref.updated_at = datetime.now(UTC)
         session.commit()
+        _dashboard_cache.clear()
         return _build_settings_response(pref)
     finally:
         session.close()
@@ -1685,7 +1931,9 @@ def send_test_notification() -> NotificationTestResponse:
             elif res == "FAILED":
                 failed += 1
         session.commit()
-        return NotificationTestResponse(sent=sent, failed=failed, preview_html=html_text)
+        return NotificationTestResponse(
+            sent=sent, failed=failed, preview_html=html_text
+        )
     finally:
         session.close()
 
@@ -1698,7 +1946,7 @@ def send_test_notification() -> NotificationTestResponse:
 def preview_notification_report(
     kind: Annotated[str, Query(pattern="^(daily|weekly)$")] = "daily",
 ) -> NotificationReportPreviewResponse:
-    """Render a live preview of the daily or weekly performance report from DB history."""
+    """Render a live preview of the daily or weekly report from DB history."""
     session = _dashboard_session()
     try:
         pref = NotificationPreferenceRepository().get_or_create(session)
@@ -1751,6 +1999,7 @@ def preview_notification_report(
 )
 def get_notification_history(
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
     status_filter: Annotated[str | None, Query(alias="status")] = None,
 ) -> NotificationHistoryResponse:
     """Return recent Telegram delivery audit records and failed count."""
@@ -1760,11 +2009,11 @@ def get_notification_history(
         if status_filter:
             query = query.where(NotificationDelivery.status == status_filter.upper())
         items = session.scalars(
-            query.order_by(NotificationDelivery.created_at.desc()).limit(limit)
+            query.order_by(NotificationDelivery.created_at.desc())
+            .limit(limit)
+            .offset(offset)
         ).all()
-        total = int(
-            session.scalar(select(func.count(NotificationDelivery.id))) or 0
-        )
+        total = int(session.scalar(select(func.count(NotificationDelivery.id))) or 0)
         failed_count = int(
             session.scalar(
                 select(func.count(NotificationDelivery.id)).where(
@@ -1782,4 +2031,34 @@ def get_notification_history(
         session.close()
 
 
+@router.get(
+    "/system/health",
+    response_model=DashboardSystemHealth,
+    dependencies=[Depends(_require_dashboard_token)],
+)
+def get_system_health() -> DashboardSystemHealth:
+    """Return operational health across DB, MT5 market data, AI, and Telegram."""
+    cached = _dashboard_cache.get("system:health")
+    if cached is not None:
+        return cast(DashboardSystemHealth, cached)
 
+    session = _dashboard_session()
+    try:
+        snapshot = OperationalStatusService().evaluate(session)
+        res = DashboardSystemHealth(
+            overall_status=snapshot.overall_status,
+            checked_at=snapshot.checked_at,
+            components=[
+                DashboardComponentHealth(
+                    name=c.name,
+                    status=c.status,
+                    detail=c.detail,
+                    details=c.details,
+                )
+                for c in snapshot.components
+            ],
+        )
+        _dashboard_cache.set("system:health", res, ttl_seconds=10.0)
+        return res
+    finally:
+        session.close()
