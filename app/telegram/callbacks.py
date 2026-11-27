@@ -110,9 +110,7 @@ def parse_close_details(text: str) -> tuple[Decimal, Decimal, Decimal, str]:
     """Parse ``exit_price pnl r_multiple label`` from a Telegram message."""
     parts = text.strip().split(maxsplit=3)
     if len(parts) != 4 or not parts[3].strip():
-        raise ValueError(
-            "expected: exit_price pnl r_multiple label"
-        )
+        raise ValueError("expected: exit_price pnl r_multiple label")
     try:
         exit_price, pnl, r_multiple = (
             Decimal(parts[0]),
