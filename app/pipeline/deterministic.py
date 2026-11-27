@@ -19,9 +19,9 @@ from app.database.repositories import RiskAssessmentRepository, SignalRepository
 from app.market_data.types import SymbolSpecification
 from app.risk.risk_engine import RiskEngine
 from app.risk.take_profit_engine import AdvancedTakeProfitEngine
+from app.risk.types import RiskAssessment, RiskContext
 from app.sessions.session_engine import TradingSessionEngine
 from app.sessions.types import SessionKind
-from app.risk.types import RiskAssessment, RiskContext
 from app.strategies.base_strategy import StrategyContext, StrategyDecision
 from app.strategies.strategy_engine import StrategyEngine
 
@@ -57,6 +57,12 @@ class SignalPipelineInput:
     generated_at: datetime
     expires_at: datetime
     indicator_config: IndicatorConfig = IndicatorConfig()
+    daily_risk_allocated: Decimal = Decimal("0")
+    consecutive_losses: int = 0
+    cooldown_active: bool = False
+    commission_per_lot: Decimal = Decimal("0")
+    slippage: Decimal = Decimal("0")
+    include_spread_in_sizing: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,9 +145,7 @@ class DeterministicSignalPipeline:
             raise ValueError("trade decision is missing required price levels")
 
         entry_price = (
-            strategy.entry_max
-            if strategy.direction == "BUY"
-            else strategy.entry_min
+            strategy.entry_max if strategy.direction == "BUY" else strategy.entry_min
         )
         asian = session_context.metrics_for(SessionKind.ASIAN)
         plan = self._take_profit_engine.calculate(
@@ -173,7 +177,7 @@ class DeterministicSignalPipeline:
         )
         risk = self._risk_engine.assess(
             RiskContext(
-                direction=strategy.direction,
+                direction=strategy.direction or "",
                 entry_price=entry_price,
                 stop_loss=strategy.stop_loss,
                 take_profit=strategy.take_profit,
@@ -189,12 +193,18 @@ class DeterministicSignalPipeline:
                 max_spread=values.max_spread,
                 symbol_specification=values.symbol_specification,
                 prices_are_stale=values.prices_are_stale,
+                daily_risk_allocated=values.daily_risk_allocated,
+                consecutive_losses=values.consecutive_losses,
+                cooldown_active=values.cooldown_active,
                 volatility_valid=(
                     market_analysis.m15_regime.volatility.state != "EXTREME"
                     if market_analysis
                     else True
                 ),
                 news_blackout=session_context.news_blackout,
+                commission_per_lot=values.commission_per_lot,
+                slippage=values.slippage,
+                include_spread_in_sizing=values.include_spread_in_sizing,
             )
         )
         return SignalPipelineResult(analysis, strategy, risk)
@@ -238,9 +248,15 @@ class DeterministicSignalPipeline:
                 "partial_tp_allocations": [
                     str(value) for value in result.strategy.partial_tp_allocations
                 ],
-                "rr_1": str(result.strategy.rr_1) if result.strategy.rr_1 is not None else None,
-                "rr_2": str(result.strategy.rr_2) if result.strategy.rr_2 is not None else None,
-                "rr_3": str(result.strategy.rr_3) if result.strategy.rr_3 is not None else None,
+                "rr_1": str(result.strategy.rr_1)
+                if result.strategy.rr_1 is not None
+                else None,
+                "rr_2": str(result.strategy.rr_2)
+                if result.strategy.rr_2 is not None
+                else None,
+                "rr_3": str(result.strategy.rr_3)
+                if result.strategy.rr_3 is not None
+                else None,
                 "confidence_score": result.strategy.confidence_score,
                 "market_regime": result.strategy.market_regime,
                 "confluence_reasons": list(result.strategy.detailed_reasons),
