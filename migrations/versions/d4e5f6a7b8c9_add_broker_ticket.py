@@ -21,5 +21,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_constraint("uq_performance_trades_broker_ticket", "performance_trades", type_="unique")
+    op.drop_constraint(
+        "uq_performance_trades_broker_ticket", "performance_trades", type_="unique"
+    )
     op.drop_column("performance_trades", "broker_ticket")
