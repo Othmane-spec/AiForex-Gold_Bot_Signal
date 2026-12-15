@@ -1,7 +1,5 @@
 """Official MCP SDK server registration."""
 
-# The optional MCP SDK has no bundled type stubs in the supported versions.
-# The application-facing facade remains fully typed.
 # mypy: disable-error-code=untyped-decorator
 
 from typing import Any
@@ -18,7 +16,7 @@ from app.mcp_server.services import ReadOnlyMCPFacade
 def create_server(facade: ReadOnlyMCPFacade) -> Any:
     """Create an official FastMCP server with read-only tools."""
     try:
-        from mcp.server.fastmcp import FastMCP  # type: ignore[import-not-found]
+        from mcp.server.fastmcp import FastMCP
     except ImportError as exc:
         raise RuntimeError("mcp package is not installed") from exc
 

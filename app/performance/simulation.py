@@ -1,11 +1,13 @@
 """Persistence bridge for conservative simulated signal outcomes."""
 
 from datetime import datetime
+from decimal import Decimal
 from typing import Literal
 
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.database.models.entities import (
     MarketCandle,
     PerformanceTrade,
@@ -17,6 +19,14 @@ from app.performance.outcome_engine import (
     OutcomeSignal,
     evaluate_simulated_signal,
 )
+
+
+def simulation_pnl_usd(realized_r: Decimal | None) -> Decimal | None:
+    if realized_r is None:
+        return None
+    settings = get_settings()
+    risk_usd = settings.simulation_capital_usd * settings.simulation_risk_fraction
+    return realized_r * risk_usd
 
 
 def evaluate_expired_signals(session: Session, *, now: datetime | None = None) -> int:
@@ -114,10 +124,7 @@ def evaluate_expired_signals(session: Session, *, now: datetime | None = None) -
             [OutcomeCandle(c.open_time, c.high, c.low) for c in candles],
         )
 
-        # Monetary PnL approximation based on risk budget (e.g. 500 USD per 0.5% risk)
-        monetary_pnl = (
-            outcome.realized_r * 500 if outcome.realized_r is not None else None
-        )
+        monetary_pnl = simulation_pnl_usd(outcome.realized_r)
         trade_meta = {
             "reason": outcome.reason,
             "levels": metadata,

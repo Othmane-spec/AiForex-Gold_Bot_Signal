@@ -36,6 +36,17 @@ class CalendarSyncManager:
         self._risk_manager = risk_manager or NewsRiskManager()
         self._cached_upcoming: list[EconomicEventItem] = []
         self._last_sync: datetime | None = None
+        self._coverage: tuple[datetime, datetime] | None = None
+
+    def has_fresh_data(self, now: datetime) -> bool:
+        """Return whether a recent calendar fetch completed successfully."""
+        return (
+            self._last_sync is not None
+            and timedelta(0) <= now - self._last_sync <= timedelta(hours=1)
+            and self._coverage is not None
+            and self._coverage[0] <= now - timedelta(hours=4)
+            and self._coverage[1] >= now + timedelta(hours=6)
+        )
 
     def sync(self, session: Session, now: datetime | None = None) -> int:
         """Fetch fresh calendar data and persist updates in the database."""
@@ -50,7 +61,7 @@ class CalendarSyncManager:
             )
         except Exception as exc:
             logger.warning("News provider fetch failed: %s", exc)
-            fetched_items = []
+            return 0
 
         upserted_count = 0
         recent_analyses = []
@@ -113,6 +124,10 @@ class CalendarSyncManager:
             item for item in fetched_items if item.scheduled_at >= current_time
         ]
         self._last_sync = current_time
+        if isinstance(self._provider, ForexFactoryCalendarProvider):
+            self._coverage = self._provider.coverage(current_time)
+        else:
+            self._coverage = start_time, end_time
         logger.info(
             "Calendar sync complete: %d events processed, sentiment=%s (%d)",
             upserted_count,

@@ -60,3 +60,4 @@ class AccountSnapshot:
     equity: Decimal
     margin_free: Decimal
     captured_at: datetime
+    open_positions: int | None = None

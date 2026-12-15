@@ -67,10 +67,34 @@ def test_same_candle_sl_and_tp_chooses_stop_loss() -> None:
         Decimal("1"),
     )
 
-    trades, _ = BacktestEngine(_config()).run(candles, [signal])
+    trades, metrics = BacktestEngine(_config()).run(candles, [signal])
 
-    assert trades[0].outcome == "LOSS"
+    assert trades[0].outcome == "AMBIGUOUS"
     assert trades[0].exit_price == Decimal("98")
+    assert metrics.ambiguous_trades == 1
+    assert metrics.total_trades == 0
+
+
+@pytest.mark.parametrize("expiry_hours", [None, 1])
+def test_backtest_skips_unfilled_entries(expiry_hours: int | None) -> None:
+    candles = _candles()
+    generated_at = candles.index[0]
+    if expiry_hours is not None:
+        candles.loc[candles.index[2], "high"] = 108
+    signal = BacktestSignal(
+        generated_at,
+        "BUY",
+        Decimal("107"),
+        Decimal("98"),
+        Decimal("110"),
+        Decimal("1"),
+        expires_at=generated_at + timedelta(hours=expiry_hours)
+        if expiry_hours is not None
+        else None,
+    )
+    trades, metrics = BacktestEngine(_config()).run(candles, [signal])
+    assert trades == []
+    assert metrics.total_trades == 0
 
 
 def test_splits_are_chronological() -> None:
@@ -83,6 +107,25 @@ def test_splits_are_chronological() -> None:
     assert len(test) == 4
     assert train.index[-1] < test.index[0]
     assert len(windows) == 3
+
+
+def test_holdout_does_not_carry_pending_training_signals() -> None:
+    candles = _candles()
+    candles.loc[candles.index[2], "high"] = 108
+    signal = BacktestSignal(
+        candles.index[0],
+        "BUY",
+        Decimal("107"),
+        Decimal("98"),
+        Decimal("110"),
+        Decimal("1"),
+    )
+    training, validation = BacktestEngine(_config()).run_holdout(
+        candles, [signal], train_ratio=0.5
+    )
+    assert training.period_end < validation.period_start
+    assert training.trades == validation.trades == ()
+    assert training.as_results()["config"]["slippage"] == "0.5"
 
 
 def test_backtest_enforces_broker_volume_constraints_and_report_fingerprint() -> None:

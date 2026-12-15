@@ -15,6 +15,7 @@ from app.backtesting.types import (
     BacktestSignal,
     BacktestTrade,
 )
+from app.backtesting.walk_forward import chronological_split
 
 OHLC_COLUMNS: Final = frozenset({"open", "high", "low", "close"})
 
@@ -32,10 +33,11 @@ class BacktestEngine:
         """Run a deterministic backtest with explicit cost assumptions."""
         self._validate_candles(candles)
         trades = [
-            self._simulate_signal(candles, signal)
+            trade
             for signal in sorted(signals, key=lambda item: item.generated_at)
+            if (trade := self._simulate_signal(candles, signal)) is not None
         ]
-        return trades, calculate_metrics(trades)
+        return trades, calculate_metrics(trades, signal_count=len(signals))
 
     def run_report(
         self, candles: pd.DataFrame, signals: list[BacktestSignal]
@@ -47,11 +49,36 @@ class BacktestEngine:
             data_fingerprint=self._data_fingerprint(candles, signals),
             trades=tuple(trades),
             metrics=metrics,
+            config=self._config,
+            period_start=pd.Timestamp(candles.index[0]) if not candles.empty else None,
+            period_end=pd.Timestamp(candles.index[-1]) if not candles.empty else None,
+        )
+
+    def run_holdout(
+        self,
+        candles: pd.DataFrame,
+        signals: list[BacktestSignal],
+        *,
+        train_ratio: float = 0.7,
+    ) -> tuple[BacktestReport, BacktestReport]:
+        """Report on two chronological periods with independent trade lifecycles."""
+        self._validate_candles(candles)
+        training, validation = chronological_split(candles, train_ratio)
+        validation_start = validation.index[0]
+        train_signals = [
+            signal for signal in signals if signal.generated_at < validation_start
+        ]
+        validation_signals = [
+            signal for signal in signals if signal.generated_at >= validation_start
+        ]
+        return (
+            self.run_report(training, train_signals),
+            self.run_report(validation, validation_signals),
         )
 
     def _simulate_signal(
         self, candles: pd.DataFrame, signal: BacktestSignal
-    ) -> BacktestTrade:
+    ) -> BacktestTrade | None:
         if signal.direction not in {"BUY", "SELL"}:
             raise ValueError("backtest signal direction must be BUY or SELL")
         if not self._valid_volume(signal.volume):
@@ -61,15 +88,23 @@ class BacktestEngine:
             for price in (signal.entry, signal.stop_loss, signal.take_profit)
         ):
             raise ValueError("signal prices violate broker constraints")
-        future = candles.loc[candles.index > signal.generated_at]
-        if future.empty:
-            raise ValueError("signal has no future candle for execution")
+        future = candles.loc[candles.index >= signal.generated_at]
+        entry_window = future
+        if signal.expires_at is not None:
+            entry_window = future.loc[future.index <= signal.expires_at]
+        touches = entry_window.loc[
+            (entry_window["low"] <= signal.entry)
+            & (entry_window["high"] >= signal.entry)
+        ]
+        if touches.empty:
+            return None
         executed_entry = (
             signal.entry + self._config.spread / 2 + self._config.slippage
             if signal.direction == "BUY"
             else signal.entry - self._config.spread / 2 - self._config.slippage
         )
-        exit_price, closed_at, outcome = self._find_exit(future, signal)
+        active = future.loc[future.index >= touches.index[0]]
+        exit_price, closed_at, outcome = self._find_exit(active, signal)
         gross = (
             (
                 (exit_price - executed_entry)
@@ -95,19 +130,21 @@ class BacktestEngine:
     def _find_exit(
         future: pd.DataFrame, signal: BacktestSignal
     ) -> tuple[Decimal, pd.Timestamp, str]:
-        """Find the first SL/TP hit; choose SL conservatively on ambiguity."""
+        """Find the first exit, flagging cases where OHLC cannot order SL and TP."""
         for timestamp, row in future.iterrows():
             timestamp = pd.Timestamp(cast(Any, timestamp))
             high = Decimal(str(row["high"]))
             low = Decimal(str(row["low"]))
             if signal.direction == "BUY":
                 if low <= signal.stop_loss:
-                    return signal.stop_loss, timestamp, "LOSS"
+                    outcome = "AMBIGUOUS" if high >= signal.take_profit else "LOSS"
+                    return signal.stop_loss, timestamp, outcome
                 if high >= signal.take_profit:
                     return signal.take_profit, timestamp, "WIN"
             else:
                 if high >= signal.stop_loss:
-                    return signal.stop_loss, timestamp, "LOSS"
+                    outcome = "AMBIGUOUS" if low <= signal.take_profit else "LOSS"
+                    return signal.stop_loss, timestamp, outcome
                 if low <= signal.take_profit:
                     return signal.take_profit, timestamp, "WIN"
         timestamp = pd.Timestamp(future.index[-1])
@@ -173,6 +210,7 @@ class BacktestEngine:
             "signals": [
                 {
                     "generated_at": str(signal.generated_at),
+                    "expires_at": str(signal.expires_at),
                     "direction": signal.direction,
                     "entry": str(signal.entry),
                     "stop_loss": str(signal.stop_loss),
@@ -187,8 +225,15 @@ class BacktestEngine:
         ).hexdigest()
 
 
-def calculate_metrics(trades: list[BacktestTrade]) -> BacktestMetrics:
+def calculate_metrics(
+    trades: list[BacktestTrade], *, signal_count: int | None = None
+) -> BacktestMetrics:
     """Calculate required performance metrics without claiming profitability."""
+    activated = len(trades)
+    signal_count = activated if signal_count is None else signal_count
+    activation_rate = Decimal(activated) / signal_count if signal_count else Decimal(0)
+    trades = [trade for trade in trades if trade.outcome != "AMBIGUOUS"]
+    ambiguous = activated - len(trades)
     if not trades:
         return BacktestMetrics(
             Decimal("0"),
@@ -198,6 +243,8 @@ def calculate_metrics(trades: list[BacktestTrade]) -> BacktestMetrics:
             Decimal("0"),
             Decimal("0"),
             0,
+            activation_rate=activation_rate,
+            ambiguous_trades=ambiguous,
         )
     wins = [trade.pnl for trade in trades if trade.pnl > 0]
     losses = [abs(trade.pnl) for trade in trades if trade.pnl < 0]
@@ -224,4 +271,7 @@ def calculate_metrics(trades: list[BacktestTrade]) -> BacktestMetrics:
         if losses
         else Decimal("0"),
         total_trades=len(trades),
+        activation_rate=activation_rate,
+        ambiguous_trades=ambiguous,
+        net_r=sum((trade.r_multiple for trade in trades), Decimal(0)),
     )

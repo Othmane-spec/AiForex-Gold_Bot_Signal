@@ -45,3 +45,7 @@ npm run start
 ```
 
 The browser never receives database credentials or the backend read token; the Next.js BFF proxies only allowlisted read-only endpoints.
+
+The Telegram settings and test actions require a separate `BOT_DASHBOARD_ADMIN_TOKEN` in the backend `.env`. Use a random value of at least 16 characters distinct from the read token. Enter it in the Notifications panel when administering Telegram. The Telegram read views continue to use `DASHBOARD_READ_TOKEN`.
+
+The dashboard converts simulated results from R to USD using `BOT_SIMULATION_CAPITAL_USD` and `BOT_SIMULATION_RISK_FRACTION`. Risk exposure and loss limits use actual trades. The daily allocation budget counts signals persisted with a status other than `REJECTED`.

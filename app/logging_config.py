@@ -137,6 +137,9 @@ def configure_logging(level: str, log_file: str = "logs/bot.log") -> None:
                 s.dashboard_read_token.get_secret_value()
                 if s.dashboard_read_token
                 else None,
+                s.dashboard_admin_token.get_secret_value()
+                if s.dashboard_admin_token
+                else None,
             ]
         )
     except Exception:

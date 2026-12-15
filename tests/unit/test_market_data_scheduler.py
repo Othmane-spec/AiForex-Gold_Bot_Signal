@@ -15,10 +15,10 @@ def test_scheduler_runs_m15_and_h1_at_hour_boundary() -> None:
     )
 
     assert scheduler.run_due(datetime(2026, 1, 1, 12, 0, tzinfo=UTC)) == (
-        "M15",
         "H1",
+        "M15",
     )
-    assert calls == ["M15", "H1"]
+    assert calls == ["H1", "M15"]
 
 
 def test_scheduler_rejects_unsupported_job() -> None:

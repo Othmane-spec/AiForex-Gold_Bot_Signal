@@ -2,7 +2,13 @@
 
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from unittest.mock import Mock
 
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+
+from app.database.models.base import Base
+from app.news.calendar_sync import CalendarSyncManager
 from app.news.fundamental_analyzer import GoldFundamentalAnalyzer
 from app.news.provider import (
     parse_numeric_value,
@@ -16,6 +22,26 @@ from app.news.types import (
     ImpactLevel,
     NewsRiskAssessment,
 )
+
+
+def test_calendar_failure_does_not_refresh_successful_empty_feed() -> None:
+    now = datetime(2026, 11, 25, 13, 30, tzinfo=UTC)
+    provider = Mock()
+    provider.fetch_events.side_effect = [OSError("offline"), [], OSError("offline")]
+    calendar = CalendarSyncManager(provider=provider)
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+
+    with Session(engine) as session:
+        assert calendar.sync(session, now) == 0
+        assert not calendar.has_fresh_data(now)
+        success_at = now + timedelta(minutes=5)
+        assert calendar.sync(session, success_at) == 0
+        assert calendar.has_fresh_data(success_at)
+        failure_at = success_at + timedelta(minutes=30)
+        assert calendar.sync(session, failure_at) == 0
+        assert calendar.has_fresh_data(failure_at)
+        assert not calendar.has_fresh_data(success_at + timedelta(minutes=61))
 
 
 def test_parse_numeric_value():

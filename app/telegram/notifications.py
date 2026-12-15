@@ -7,13 +7,22 @@ import urllib.error
 import urllib.request
 import uuid
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from time import sleep
 from typing import Any, Protocol
 
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.database.models.entities import NotificationDelivery, Signal
 from app.telegram.authorization import TelegramAuthorization
 from app.telegram.branding import TelegramBrandingService
-from app.telegram.delivery import TelegramRateLimitError
+from app.telegram.delivery import (
+    NotificationDeliveryManager,
+    NotificationTask,
+    TelegramRateLimitError,
+)
 from app.telegram.formatter import TelegramMessageFormatter
 from app.telegram.types import SignalNotification
 
@@ -80,7 +89,7 @@ class HttpTelegramSender:
                     msg_id = parsed.get("result", {}).get("message_id")
                     if msg_id is not None:
                         return int(msg_id)
-                return None
+                raise TelegramDeliveryError("Telegram did not confirm a message ID")
         except urllib.error.HTTPError as exc:
             body_bytes = exc.read()
             body_text = (
@@ -209,12 +218,68 @@ class SignalNotificationService:
         self._formatter = formatter or TelegramMessageFormatter()
         self._branding = branding or TelegramBrandingService()
 
+    def retry_failed(
+        self, session: Session, chat_ids: tuple[int, ...], now: datetime
+    ) -> None:
+        """Retry recent failed signal deliveries while the signal is actionable."""
+        manager = self._delivery_manager()
+        failures = session.execute(
+            select(NotificationDelivery, Signal)
+            .join(Signal, Signal.id == NotificationDelivery.signal_id)
+            .where(
+                NotificationDelivery.event_type == "NEW_SIGNAL",
+                NotificationDelivery.status == "FAILED",
+                NotificationDelivery.chat_id.in_(tuple(map(str, chat_ids))),
+                NotificationDelivery.attempts < 6,
+                Signal.status.in_(("VALIDATED", "SENT")),
+                Signal.expires_at > now,
+            )
+            .order_by(NotificationDelivery.created_at)
+            .limit(20)
+            .with_for_update(of=NotificationDelivery, skip_locked=True)
+        ).all()
+        for delivery, signal in failures:
+            text = (signal.performance_metadata or {}).get("telegram_retry_html")
+            if not isinstance(text, str):
+                continue
+            manager.deliver(
+                session,
+                NotificationTask(
+                    event_key=delivery.event_key,
+                    event_type="NEW_SIGNAL",
+                    chat_id=int(delivery.chat_id),
+                    html_text=text,
+                    signal_id=signal.id,
+                    include_logo=True,
+                ),
+                now=now,
+            )
+            if all(
+                manager.get_original_signal_message_id(session, signal.id, chat_id)
+                is not None
+                for chat_id in chat_ids
+            ):
+                signal.status = "SENT"
+                metadata = dict(signal.performance_metadata or {})
+                metadata.pop("telegram_retry_html", None)
+                signal.performance_metadata = metadata
+
+    def _delivery_manager(self) -> NotificationDeliveryManager:
+        return NotificationDeliveryManager(
+            self._sender,
+            self._authorization,
+            branding=self._branding,
+            retries=self._retries,
+            retry_delay_seconds=self._retry_delay_seconds,
+            sleeper=self._sleeper,
+        )
+
     def send_signal(
         self,
         chat_id: int,
         signal: SignalNotification,
         *,
-        session: Any | None = None,
+        session: Session | None = None,
     ) -> int | None:
         """Send a complete signal to an authorized user and persist message_id."""
         self._authorization.require_authorized(chat_id)
@@ -222,19 +287,7 @@ class SignalNotificationService:
         buttons: tuple[str, ...] = ()
 
         if session is not None:
-            from app.telegram.delivery import (
-                NotificationDeliveryManager,
-                NotificationTask,
-            )
-
-            manager = NotificationDeliveryManager(
-                self._sender,
-                self._authorization,
-                branding=self._branding,
-                retries=self._retries,
-                retry_delay_seconds=self._retry_delay_seconds,
-                sleeper=self._sleeper,
-            )
+            manager = self._delivery_manager()
             status = manager.deliver(
                 session,
                 NotificationTask(
@@ -248,12 +301,18 @@ class SignalNotificationService:
                 ),
             )
             if status == "FAILED":
+                stored_signal = session.get(Signal, signal.signal_id)
+                if stored_signal is not None:
+                    stored_signal.performance_metadata = {
+                        **(stored_signal.performance_metadata or {}),
+                        "telegram_retry_html": text,
+                    }
                 raise TelegramDeliveryError(
                     f"failed to deliver signal {signal.signal_id} to chat {chat_id}"
                 )
             return manager.get_original_signal_message_id(
                 session,
-                signal.id if hasattr(signal, "id") else signal.signal_id,
+                signal.signal_id,
                 chat_id,
             )
 

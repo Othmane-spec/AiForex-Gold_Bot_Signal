@@ -77,13 +77,14 @@ class WorkerEvaluationRequest:
 class WorkerEvaluationResult:
     """Outcome of one end-to-end symbol evaluation."""
 
-    # "SIGNAL_DISPATCHED", "TELEGRAM_FAILED", "NO_TRADE", "RISK_REJECTED", "AI_REJECTED"
     status: str
     reason: str
     deterministic_result: SignalPipelineResult
     consensus: ConsensusResult | None = None
     signal: Signal | None = None
     notifications_sent: int = 0
+    validation_mode: str | None = None
+    delivery_status: str = "NOT_ATTEMPTED"
 
 
 class SignalGenerationWorker:
@@ -106,6 +107,12 @@ class SignalGenerationWorker:
         )
         self._notification_service = notification_service
         self._telegram_chat_ids = telegram_chat_ids
+
+    def retry_failed_notifications(self, session: Session, now: datetime) -> None:
+        if self._notification_service is not None and self._telegram_chat_ids:
+            self._notification_service.retry_failed(
+                session, self._telegram_chat_ids, now
+            )
 
     def process(
         self, request: WorkerEvaluationRequest, session: Session
@@ -271,6 +278,12 @@ class SignalGenerationWorker:
                     signal=signal,
                 )
 
+        validation_mode = "DETERMINISTIC_ONLY"
+        if consensus_result is not None:
+            validation_mode = (
+                "DUAL_AI" if len(consensus_result.responses) >= 2 else "SINGLE_AI"
+            )
+
         # 5. Telegram Dispatch
         notifications_sent = 0
         if (
@@ -310,6 +323,7 @@ class SignalGenerationWorker:
                 rr_3=deterministic_result.strategy.rr_3,
                 partial_tp_allocations=deterministic_result.strategy.partial_tp_allocations,
                 trade_management_notes=deterministic_result.strategy.trade_management_notes,
+                validation_mode=validation_mode,
             )
             for chat_id in self._telegram_chat_ids:
                 try:
@@ -341,6 +355,8 @@ class SignalGenerationWorker:
                 consensus=consensus_result,
                 signal=signal,
                 notifications_sent=notifications_sent,
+                validation_mode=validation_mode,
+                delivery_status="PARTIAL" if notifications_sent else "FAILED",
             )
 
         if (
@@ -352,11 +368,14 @@ class SignalGenerationWorker:
             signal.status = "SENT"
             session.flush()
 
+        delivered = notifications_sent > 0
         return WorkerEvaluationResult(
-            status="SIGNAL_DISPATCHED",
-            reason="Signal validated by strategy, risk engine, and AI consensus",
+            status="SIGNAL_DISPATCHED" if delivered else "SIGNAL_VALIDATED",
+            reason=f"Signal validated in {validation_mode} mode",
             deterministic_result=deterministic_result,
             consensus=consensus_result,
             signal=signal,
             notifications_sent=notifications_sent,
+            validation_mode=validation_mode,
+            delivery_status="COMPLETE" if delivered else "DISABLED",
         )

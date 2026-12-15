@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any, Protocol
+from zoneinfo import ZoneInfo
 
 from app.news.types import EconomicEventItem, ImpactLevel
 
@@ -75,6 +76,14 @@ class ForexFactoryCalendarProvider:
     # Official structured JSON endpoint provided by Fair Economy / Forex Factory
     FEED_URL_THIS_WEEK = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
 
+    def coverage(self, now: datetime) -> tuple[datetime, datetime]:
+        """Bound the default weekly feed to its Sunday-to-Sunday window."""
+        local = now.astimezone(ZoneInfo("America/New_York"))
+        start = (local - timedelta(days=(local.weekday() + 1) % 7)).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+        return start, start + timedelta(days=7)
+
     def __init__(
         self,
         feed_url: str | None = None,
@@ -96,32 +105,20 @@ class ForexFactoryCalendarProvider:
         """Retrieve and filter USD events relevant to Gold."""
         now = datetime.now(UTC)
         if (
-            self._cached_events
-            and self._last_fetch_time
+            self._last_fetch_time
             and (now - self._last_fetch_time) < self._cache_duration
+            and self.coverage(self._last_fetch_time) == self.coverage(now)
         ):
             return self._filter_window(
                 self._cached_events, start_time, end_time, currency
             )
 
-        try:
-            raw_data = self._download_feed()
-            parsed = self._parse_feed_items(raw_data)
-            self._cached_events = parsed
-            self._last_fetch_time = now
-            logger.info(
-                "Successfully fetched %d economic events from feed", len(parsed)
-            )
-            return self._filter_window(parsed, start_time, end_time, currency)
-        except Exception as exc:
-            logger.warning(
-                "Failed to fetch fresh news feed: %s. Using cached/fallback.", exc
-            )
-            if self._cached_events:
-                return self._filter_window(
-                    self._cached_events, start_time, end_time, currency
-                )
-            return []
+        raw_data = self._download_feed()
+        parsed = self._parse_feed_items(raw_data)
+        self._cached_events = parsed
+        self._last_fetch_time = now
+        logger.info("Successfully fetched %d economic events from feed", len(parsed))
+        return self._filter_window(parsed, start_time, end_time, currency)
 
     def _download_feed(self) -> list[dict[str, Any]]:
         req = urllib.request.Request(
@@ -136,7 +133,7 @@ class ForexFactoryCalendarProvider:
             parsed = json.loads(data)
             if isinstance(parsed, list):
                 return parsed
-            return []
+            raise ValueError("Economic calendar response must be a list")
 
     def _parse_feed_items(
         self, raw_items: list[dict[str, Any]]

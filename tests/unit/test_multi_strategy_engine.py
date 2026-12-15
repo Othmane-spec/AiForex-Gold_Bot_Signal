@@ -1,6 +1,9 @@
 """Unit tests for MultiStrategyEngine arbitration and regime routing."""
 
 from decimal import Decimal
+from types import SimpleNamespace
+
+import pytest
 
 from app.strategies.base_strategy import StrategyContext, StrategyDecision
 from app.strategies.multi_strategy_engine import MultiStrategyEngine
@@ -45,9 +48,22 @@ class DummySellStrategy:
         )
 
 
-def test_multi_strategy_arbitrates_conflict():
-    # If one strategy produces BUY and another produces SELL, it must return NO_TRADE
+@pytest.mark.parametrize(
+    ("buy_score", "sell_score", "expected"),
+    [(65, 83, "NO_TRADE"), (54, 83, "SELL")],
+)
+def test_multi_strategy_arbitrates_conflict(
+    monkeypatch, buy_score, sell_score, expected
+):
     engine = MultiStrategyEngine(strategies=(DummyBuyStrategy(), DummySellStrategy()))
+    scores = {"BUY": buy_score, "SELL": sell_score}
+    monkeypatch.setattr(
+        engine._confluence,
+        "evaluate",
+        lambda *, direction, **kwargs: SimpleNamespace(
+            total_score=scores[direction], quality_grade="TEST"
+        ),
+    )
     analysis = create_mock_market_analysis(trend="BULLISH", regime="BULLISH_TREND")
     context = StrategyContext(
         symbol="XAUUSD",
@@ -69,8 +85,12 @@ def test_multi_strategy_arbitrates_conflict():
     )
 
     decision = engine.evaluate_all(context, analysis)
-    assert decision.decision == "NO_TRADE"
-    assert "conflicting directional signals" in decision.reason
+    assert decision.decision == expected
+    if expected == "NO_TRADE":
+        assert "conflicting directional signals" in decision.reason
+    else:
+        assert decision.strategy_name == DummySellStrategy.name
+        assert decision.confidence_score == sell_score
 
 
 def test_multi_strategy_selects_high_confluence():

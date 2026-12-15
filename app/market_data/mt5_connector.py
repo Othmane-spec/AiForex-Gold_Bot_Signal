@@ -232,12 +232,16 @@ class MetaTrader5Connector:
         info = mt5.account_info()
         if info is None:
             raise MT5ConnectionError("account information unavailable")
+        open_positions = mt5.positions_total()
+        if open_positions is None or open_positions < 0:
+            raise MT5ConnectionError("open position count unavailable")
         return AccountSnapshot(
             currency=str(info.currency),
             balance=Decimal(str(info.balance)),
             equity=Decimal(str(info.equity)),
             margin_free=Decimal(str(info.margin_free)),
             captured_at=datetime.now(UTC),
+            open_positions=int(open_positions),
         )
 
     def get_closed_trades(

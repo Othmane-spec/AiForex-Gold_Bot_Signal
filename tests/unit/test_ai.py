@@ -123,8 +123,14 @@ def test_gemini_client_validates_structured_response(monkeypatch) -> None:
             ).encode()
 
     def fake_urlopen(request, timeout):
+        import json
+
         assert request.headers["X-goog-api-key"] == "test-key"
         assert timeout == 5
+        config = json.loads(request.data)["generationConfig"]
+        assert config["responseMimeType"] == "application/json"
+        assert config["responseJsonSchema"] == AIResponseSchema.model_json_schema()
+        assert "responseSchema" not in config
         return FakeResponse()
 
     monkeypatch.setattr("app.ai.providers.urlopen", fake_urlopen)

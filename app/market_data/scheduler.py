@@ -57,7 +57,7 @@ class MarketDataScheduler:
         if now.tzinfo is None or now.utcoffset() != UTC.utcoffset(None):
             raise ValueError("now must be timezone-aware UTC")
         due: list[str] = []
-        for timeframe in ("M15", "H1"):
+        for timeframe in ("H1", "M15"):
             if timeframe not in self._jobs:
                 continue
             boundary = self._boundary_for(now, timeframe)

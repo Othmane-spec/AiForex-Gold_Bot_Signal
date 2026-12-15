@@ -5,6 +5,7 @@ from decimal import Decimal
 from unittest.mock import patch
 
 import pandas as pd
+import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
@@ -158,7 +159,8 @@ def test_worker_returns_no_trade_when_trends_conflict() -> None:
             assert result.notifications_sent == 0
 
 
-def test_worker_dispatches_signal_deterministic_only() -> None:
+@pytest.mark.parametrize("telegram_enabled", [True, False])
+def test_worker_validates_signal_deterministic_only(telegram_enabled: bool) -> None:
     engine, sym_id, strat_id = _setup_db()
     strategy_engine = StrategyEngine(
         StrategyRegistry({TrendPullbackStrategy.name: TrendPullbackStrategy()})
@@ -170,8 +172,8 @@ def test_worker_dispatches_signal_deterministic_only() -> None:
     worker = SignalGenerationWorker(
         strategy_engine,
         RiskEngine(),
-        notification_service=notification_service,
-        telegram_chat_ids=(42,),
+        notification_service=notification_service if telegram_enabled else None,
+        telegram_chat_ids=(42,) if telegram_enabled else (),
     )
     req = _request(sym_id, strat_id)
 
@@ -196,11 +198,17 @@ def test_worker_dispatches_signal_deterministic_only() -> None:
             result = worker.process(req, session)
             session.commit()
 
-            assert result.status == "SIGNAL_DISPATCHED"
+            assert result.status == (
+                "SIGNAL_DISPATCHED" if telegram_enabled else "SIGNAL_VALIDATED"
+            )
+            assert result.validation_mode == "DETERMINISTIC_ONLY"
+            assert result.delivery_status == (
+                "COMPLETE" if telegram_enabled else "DISABLED"
+            )
             assert result.signal is not None
-            assert result.signal.status == "SENT"
-            assert result.notifications_sent == 1
-            assert len(sender.messages) == 1
+            assert result.signal.status == ("SENT" if telegram_enabled else "VALIDATED")
+            assert result.notifications_sent == len(sender.messages)
+            assert result.notifications_sent == int(telegram_enabled)
 
 
 def test_worker_rejects_when_ai_consensus_disagrees() -> None:
@@ -342,28 +350,37 @@ def test_worker_allows_single_model_when_configured_and_rejects_when_all_fail() 
             assert result2.signal.status == "REJECTED"
 
 
-def test_worker_reports_telegram_delivery_failure() -> None:
+def test_worker_retries_only_the_chat_that_failed() -> None:
     engine, sym_id, strat_id = _setup_db()
     strategy_engine = StrategyEngine(
         StrategyRegistry({TrendPullbackStrategy.name: TrendPullbackStrategy()})
     )
 
     class FailingSender:
+        failing = True
+
+        def __init__(self) -> None:
+            self.attempts: list[int] = []
+
         def send_message(
             self, chat_id: int, text: str, buttons: tuple[str, ...]
-        ) -> None:
-            raise RuntimeError("telegram unavailable")
+        ) -> int:
+            self.attempts.append(chat_id)
+            if chat_id == 43 and self.failing:
+                raise RuntimeError("telegram unavailable")
+            return chat_id + 100
 
+    sender = FailingSender()
     notification_service = SignalNotificationService(
-        FailingSender(),
-        TelegramAuthorization({42}),
+        sender,
+        TelegramAuthorization({42, 43}),
         retries=0,
     )
     worker = SignalGenerationWorker(
         strategy_engine,
         RiskEngine(),
         notification_service=notification_service,
-        telegram_chat_ids=(42,),
+        telegram_chat_ids=(42, 43),
     )
     req = _request(sym_id, strat_id)
 
@@ -386,9 +403,17 @@ def test_worker_reports_telegram_delivery_failure() -> None:
     ):
         with Session(engine) as session:
             result = worker.process(req, session)
+            session.commit()
+            assert result.status == "TELEGRAM_FAILED"
+            assert result.delivery_status == "PARTIAL"
+            assert result.notifications_sent == 1
+            assert result.signal is not None
+            sender.failing = False
+            worker.retry_failed_notifications(session, req.generated_at)
+            worker.retry_failed_notifications(session, req.generated_at)
+            assert result.signal.status == "SENT"
+            assert sender.attempts == [42, 43, 43]
 
-    assert result.status == "TELEGRAM_FAILED"
-    assert result.notifications_sent == 0
 
 
 def test_worker_with_dual_ai_consensus() -> None:

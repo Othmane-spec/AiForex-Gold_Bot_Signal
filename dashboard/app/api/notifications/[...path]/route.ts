@@ -27,6 +27,15 @@ async function proxyRequest(
     return NextResponse.json({ detail: "Not found" }, { status: 404 });
   }
 
+  const isWrite = request.method === "PUT" || request.method === "POST";
+  const authorization = isWrite
+    ? request.headers.get("Authorization")
+    : `Bearer ${dashboardToken}`;
+  if (!authorization?.startsWith("Bearer ") ||
+      (isWrite && authorization === `Bearer ${dashboardToken}`)) {
+    return NextResponse.json({ detail: "Dashboard administrator required." }, { status: 403 });
+  }
+
   const search = request.nextUrl.search || "";
   const targetUrl = `${backendUrl}/api/dashboard/notifications/${subPath}${search}`;
 
@@ -34,7 +43,7 @@ async function proxyRequest(
     const init: RequestInit = {
       method: request.method,
       headers: {
-        Authorization: `Bearer ${dashboardToken}`,
+        Authorization: authorization,
         "Content-Type": "application/json",
       },
       cache: "no-store",

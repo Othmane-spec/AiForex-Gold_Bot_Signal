@@ -82,7 +82,7 @@ class ClaudeClient:
         if self._rate_limiter is not None:
             self._rate_limiter.acquire()
         try:
-            import anthropic  # type: ignore[import-not-found]
+            import anthropic
         except ImportError as exc:
             raise RuntimeError("anthropic package is not installed") from exc
         client = anthropic.Anthropic(api_key=self._api_key.get_secret_value())
@@ -91,7 +91,11 @@ class ClaudeClient:
             max_tokens=2000,
             messages=[{"role": "user", "content": prompt}],
         )
-        content = response.content[0].text
+        content = "".join(
+            block.text for block in response.content if block.type == "text"
+        )
+        if not content.strip():
+            raise ValueError("Anthropic returned no text response")
         return AIResponseSchema.model_validate_json(content)
 
 
@@ -109,7 +113,7 @@ class GeminiClient:
     def __init__(
         self,
         api_key: SecretStr,
-        model: str = "gemini-2.5-flash-lite",
+        model: str = "gemini-3.1-flash-lite",
         timeout_seconds: float = 30.0,
         rate_limiter: RateLimiter | None = None,
     ) -> None:
@@ -129,7 +133,7 @@ class GeminiClient:
             "contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {
                 "responseMimeType": "application/json",
-                "responseSchema": schema,
+                "responseJsonSchema": schema,
             },
         }
         request = Request(
@@ -147,7 +151,9 @@ class GeminiClient:
         try:
             with urlopen(request, timeout=self._timeout_seconds) as response:
                 body = json.loads(response.read().decode("utf-8"))
-        except (HTTPError, URLError, TimeoutError) as exc:
+        except HTTPError as exc:
+            raise RuntimeError(f"Gemini request failed (HTTP {exc.code})") from exc
+        except (URLError, TimeoutError) as exc:
             raise RuntimeError("Gemini request failed") from exc
         except json.JSONDecodeError as exc:
             raise ValueError("Gemini returned invalid JSON") from exc

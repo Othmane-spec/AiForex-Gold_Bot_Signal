@@ -92,7 +92,7 @@ export function PerformanceMetricsCards({
               </span>
             </div>
             <div className="flex items-center justify-between text-[11px] text-muted-foreground pt-1 border-t border-border/40">
-              <span>P/L Réalisé Brut ($):</span>
+              <span>P/L brut (USD)</span>
               <span
                 className={`font-mono font-semibold ${
                   isProfit ? "text-emerald-400" : "text-rose-400"

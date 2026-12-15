@@ -28,10 +28,19 @@ class Settings(BaseSettings):
     database_url: str | None = None
     mt5_path: str | None = None
     mt5_symbol_mappings: str = "XAUUSD=XAUUSD"
+    max_spread_ticks: dict[str, Annotated[Decimal, Field(gt=0)]] = {
+        "XAUUSD": Decimal("300"),
+    }
+    activation_tolerance_ticks: dict[str, Annotated[Decimal, Field(ge=0)]] = {
+        "XAUUSD": Decimal("500"),
+    }
+    dashboard_admin_token: SecretStr | None = None
     market_data_lookback_candles: Annotated[int, Field(ge=2, le=5000)] = 200
     market_data_scheduler_poll_seconds: Annotated[float, Field(gt=0, le=60)] = 1.0
     market_data_max_tick_age_seconds: Annotated[int, Field(ge=5, le=3600)] = 120
     risk_commission_per_lot: Annotated[Decimal, Field(ge=0, le=500)] = Decimal("7.0")
+    simulation_capital_usd: Annotated[Decimal, Field(gt=0)] = Decimal("100000")
+    simulation_risk_fraction: Annotated[Decimal, Field(gt=0, le=1)] = Decimal("0.005")
     risk_slippage_points: Annotated[Decimal, Field(ge=0, le=50)] = Decimal("0.20")
     news_status: str = Field(
         default="UNAVAILABLE",
@@ -75,6 +84,7 @@ class Settings(BaseSettings):
             "OPENAI_FALLBACK_MODEL", "BOT_OPENAI_FALLBACK_MODEL"
         ),
     )
+    ai_deterministic_only: bool = False
     ai_require_two_analyses: bool = Field(
         default=True,
         validation_alias=AliasChoices(
@@ -192,6 +202,14 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def validate_production_security(self) -> "Settings":
         """Enforce stronger token requirements in staging and production."""
+        if self.dashboard_admin_token and self.dashboard_admin_token.get_secret_value():
+            admin = self.dashboard_admin_token.get_secret_value().strip()
+            if len(admin) < 16:
+                raise ValueError("dashboard_admin_token must contain 16 characters")
+            if self.dashboard_read_token and (
+                admin == self.dashboard_read_token.get_secret_value().strip()
+            ):
+                raise ValueError("dashboard admin and read tokens must differ")
         if self.environment in {"production", "staging"}:
             if self.dashboard_read_token is None:
                 raise ValueError(

@@ -27,6 +27,7 @@ def compute_portfolio_risk_snapshot(
     *,
     account_equity: Decimal,
     account_balance: Decimal | None = None,
+    broker_open_positions: int | None = None,
     risk_per_trade: Decimal = Decimal("0.005"),
     max_daily_drawdown: Decimal = Decimal("0.02"),
     max_consecutive_losses: int = 3,
@@ -39,18 +40,22 @@ def compute_portfolio_risk_snapshot(
         current = current.replace(tzinfo=UTC)
     day_start = current.replace(hour=0, minute=0, second=0, microsecond=0)
 
-    open_trades_count = int(
-        session.scalar(
-            select(func.count(PerformanceTrade.id)).where(
-                PerformanceTrade.status == "OPEN"
+    open_trades_count = broker_open_positions
+    if open_trades_count is None:
+        open_trades_count = int(
+            session.scalar(
+                select(func.count(PerformanceTrade.id)).where(
+                    PerformanceTrade.source == "ACTUAL",
+                    PerformanceTrade.status == "OPEN",
+                )
             )
+            or 0
         )
-        or 0
-    )
 
     # Today's realized PnL across closed trades
     today_closed_pnls = session.scalars(
         select(PerformanceTrade.realized_pnl).where(
+            PerformanceTrade.source == "ACTUAL",
             PerformanceTrade.status == "CLOSED",
             PerformanceTrade.closed_at >= day_start,
             PerformanceTrade.realized_pnl.is_not(None),
@@ -89,6 +94,7 @@ def compute_portfolio_risk_snapshot(
     recent_closed = session.execute(
         select(PerformanceTrade.realized_pnl, PerformanceTrade.closed_at)
         .where(
+            PerformanceTrade.source == "ACTUAL",
             PerformanceTrade.status == "CLOSED",
             PerformanceTrade.closed_at.is_not(None),
         )

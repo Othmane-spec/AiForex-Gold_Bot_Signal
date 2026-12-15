@@ -48,7 +48,8 @@ class StrategyEvaluator:
         signals: Sequence[BacktestSignal],
     ) -> tuple[ComprehensiveStrategyMetrics, list[BacktestTrade]]:
         """Execute causal simulation and calculate comprehensive performance profile."""
-        trades, base_metrics = self._engine.run(candles, list(signals))
+        all_trades, _ = self._engine.run(candles, list(signals))
+        trades = [trade for trade in all_trades if trade.outcome != "AMBIGUOUS"]
 
         if not trades:
             return ComprehensiveStrategyMetrics(
@@ -66,7 +67,7 @@ class StrategyEvaluator:
                 expectancy_r=0.0,
                 total_net_pnl=0.0,
                 average_r_multiple=0.0,
-            ), []
+            ), all_trades
 
         pnls = [float(t.pnl) for t in trades]
         r_multiples = [float(t.r_multiple) for t in trades]
@@ -143,4 +144,4 @@ class StrategyEvaluator:
             average_r_multiple=round(avg_r, 2),
         )
 
-        return metrics, trades
+        return metrics, all_trades

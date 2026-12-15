@@ -153,5 +153,7 @@ class MarketDataRepository:
                 }
                 for c in candles
             ],
-            index=pd.DatetimeIndex([c.open_time for c in candles], name="open_time"),
+            index=pd.to_datetime([c.open_time for c in candles], utc=True).rename(
+                "open_time"
+            ),
         )

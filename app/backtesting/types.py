@@ -1,6 +1,6 @@
 """Backtesting inputs and outputs."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import datetime
 from decimal import Decimal
 
@@ -30,6 +30,7 @@ class BacktestSignal:
     stop_loss: Decimal
     take_profit: Decimal
     volume: Decimal
+    expires_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +57,9 @@ class BacktestMetrics:
     average_win: Decimal
     average_loss: Decimal
     total_trades: int
+    activation_rate: Decimal = Decimal("0")
+    ambiguous_trades: int = 0
+    net_r: Decimal = Decimal("0")
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,12 +70,25 @@ class BacktestReport:
     data_fingerprint: str
     trades: tuple[BacktestTrade, ...]
     metrics: BacktestMetrics
+    config: BacktestConfig | None = None
+    period_start: datetime | None = None
+    period_end: datetime | None = None
 
     def as_results(self) -> dict[str, object]:
         """Return JSON-compatible persisted report metadata and metrics."""
         return {
             "config_fingerprint": self.config_fingerprint,
             "data_fingerprint": self.data_fingerprint,
+            "config": {
+                field.name: str(getattr(self.config, field.name))
+                for field in fields(BacktestConfig)
+            }
+            if self.config is not None
+            else None,
+            "period_start": (
+                self.period_start.isoformat() if self.period_start else None
+            ),
+            "period_end": self.period_end.isoformat() if self.period_end else None,
             "metrics": {
                 "win_rate": str(self.metrics.win_rate),
                 "profit_factor": str(self.metrics.profit_factor),
@@ -80,5 +97,8 @@ class BacktestReport:
                 "average_win": str(self.metrics.average_win),
                 "average_loss": str(self.metrics.average_loss),
                 "total_trades": self.metrics.total_trades,
+                "activation_rate": str(self.metrics.activation_rate),
+                "ambiguous_trades": self.metrics.ambiguous_trades,
+                "net_r": str(self.metrics.net_r),
             },
         }

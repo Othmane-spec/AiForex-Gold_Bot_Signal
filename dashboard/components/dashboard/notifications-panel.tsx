@@ -27,6 +27,7 @@ export function NotificationsPanel() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [adminToken, setAdminToken] = useState("");
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   const loadAll = useCallback(async (kind: "daily" | "weekly") => {
@@ -60,7 +61,10 @@ export function NotificationsPanel() {
     try {
       const res = await fetch("/api/notifications/settings", {
         method: "PUT",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminToken.trim()}`,
+        },
         body: JSON.stringify({
           enable_new_signal: settings.enable_new_signal,
           enable_trade_live: settings.enable_trade_live,
@@ -92,7 +96,10 @@ export function NotificationsPanel() {
     setTesting(true);
     setStatusMessage(null);
     try {
-      const res = await fetch("/api/notifications/test", { method: "POST" });
+      const res = await fetch("/api/notifications/test", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminToken.trim()}` },
+      });
       if (res.ok) {
         const data = await res.json();
         setStatusMessage(
@@ -123,6 +130,16 @@ export function NotificationsPanel() {
 
   return (
     <div className="space-y-5">
+      <label className="flex flex-wrap items-center gap-2 text-sm">
+        Jeton administrateur
+        <input
+          type="password"
+          autoComplete="off"
+          value={adminToken}
+          onChange={(event) => setAdminToken(event.target.value)}
+          className="rounded-md border bg-background px-3 py-2"
+        />
+      </label>
       {/* Status Banner */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <Card>
@@ -148,7 +165,7 @@ export function NotificationsPanel() {
               size="sm"
               variant="outline"
               onClick={handleTest}
-              disabled={testing || loading}
+              disabled={testing || loading || !adminToken.trim()}
               className="gap-1.5"
             >
               <Send className="h-3.5 w-3.5" />
@@ -206,7 +223,7 @@ export function NotificationsPanel() {
             <Button
               size="sm"
               onClick={handleSave}
-              disabled={saving || !settings}
+              disabled={saving || !settings || !adminToken.trim()}
               className="gap-1.5"
             >
               <Save className="h-3.5 w-3.5" />

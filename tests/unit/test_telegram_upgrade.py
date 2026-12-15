@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
+import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
@@ -582,9 +583,17 @@ def test_simultaneous_signals_reply_to_exact_original_message_per_chat() -> None
         assert f"trade-live:{sig_unlinked.id}:42" not in by_key
 
 
-def test_live_signal_activation_without_performance_trade_row() -> None:
+@pytest.mark.parametrize("symbol", ["XAUUSD", "EURUSD"])
+def test_live_signal_activation_without_performance_trade_row(symbol: str) -> None:
     engine, sym_id, strat_id = _setup_db()
     with Session(engine) as session:
+        if symbol == "EURUSD":
+            instrument = Symbol(
+                canonical_name=symbol, broker_symbol="EURUSDm", instrument_type="forex"
+            )
+            session.add(instrument)
+            session.flush()
+            sym_id = instrument.id
         t0 = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=5)
         sig = Signal(
             symbol_id=sym_id,
@@ -626,8 +635,13 @@ def test_live_signal_activation_without_performance_trade_row() -> None:
         assert (
             notifier.process_pending(
                 session,
-                current_bid=Decimal("3470.00"),
-                current_ask=Decimal("3470.30"),
+                quotes={
+                    "XAUUSD": (
+                        Decimal("3461.75") if symbol == "EURUSD" else Decimal("3470"),
+                        Decimal("3470.30"),
+                        Decimal("0"),
+                    )
+                },
                 now=t0 + timedelta(minutes=1),
             )
             == 0
@@ -636,13 +650,13 @@ def test_live_signal_activation_without_performance_trade_row() -> None:
         # Price enters zone -> TRADE_LIVE dispatched as native reply
         sent = notifier.process_pending(
             session,
-            current_bid=Decimal("3461.75"),
-            current_ask=Decimal("3462.05"),
+            quotes={symbol: (Decimal("3461.75"), Decimal("3462.05"), Decimal("0"))},
             now=t0 + timedelta(minutes=2),
         )
         assert sent == 1
         assert len(sender.messages) == 2
         assert "TRADE IS NOW LIVE" in sender.messages[1][1]
+        assert symbol in sender.messages[1][1]
         delivery = session.scalar(
             select(NotificationDelivery).where(
                 NotificationDelivery.event_key == f"trade-live:{sig.id}:42"

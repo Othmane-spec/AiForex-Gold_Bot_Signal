@@ -119,6 +119,9 @@ class MarketDataProcess:
         self._notification_scheduler = notification_scheduler
         self._last_calendar_sync: datetime | None = None
         self._last_lifecycle_check: datetime | None = None
+        self._candle_retry_at: datetime | None = None
+        self._pending_candles: dict[str, set[str]] = {}
+        self._analysis_boundary: datetime | None = None
         self._scheduler = MarketDataScheduler(
             {
                 "M15": lambda: self._run_timeframe("M15"),
@@ -131,6 +134,7 @@ class MarketDataProcess:
 
     def _on_scheduler_tick(self, now: datetime) -> None:
         """Poll live market ticks every 30s for real-time TRADE_LIVE notifications."""
+        self._retry_candle_collection(now)
         if self._lifecycle_notifier is None:
             return
         if (
@@ -140,19 +144,12 @@ class MarketDataProcess:
             return
         self._last_lifecycle_check = now
         try:
-            bid_val: Decimal | None = None
-            ask_val: Decimal | None = None
-            try:
-                tick = self._gateway.get_tick(self._mapper.resolve("XAUUSD"))
-                bid_val = Decimal(str(tick.bid))
-                ask_val = Decimal(str(tick.ask))
-            except Exception:
-                pass
             with session_scope(self._database_url) as session:
+                if self._signal_worker is not None:
+                    self._signal_worker.retry_failed_notifications(session, now)
                 sent_lifecycle = self._lifecycle_notifier.process_pending(
                     session,
-                    current_bid=bid_val,
-                    current_ask=ask_val,
+                    quotes=self._lifecycle_quotes(now),
                     now=now,
                 )
                 if sent_lifecycle:
@@ -163,16 +160,73 @@ class MarketDataProcess:
         except Exception:
             logger.exception("live lifecycle notification tick check failed")
 
-    def _run_timeframe(self, timeframe: str) -> None:
-        self.collect_timeframe(timeframe)
-        if self._signal_worker is not None and timeframe.upper() == "M15":
+    def _lifecycle_quotes(
+        self, now: datetime
+    ) -> dict[str, tuple[Decimal, Decimal, Decimal]]:
+        settings = get_settings()
+        quotes = {}
+        for symbol, broker_symbol in self._mapper.all_mappings().items():
             try:
-                self.evaluate_signals()
-            except Exception:
-                logger.exception("signal evaluation failed after M15 collection")
+                tick = self._gateway.get_tick(broker_symbol)
+                timestamp = tick.timestamp
+                if timestamp.tzinfo is None:
+                    timestamp = timestamp.replace(tzinfo=UTC)
+                if abs((now - timestamp).total_seconds()) > (
+                    settings.market_data_max_tick_age_seconds
+                ):
+                    continue
+                spec = self._gateway.get_symbol_specification(broker_symbol)
+                quotes[symbol] = (
+                    Decimal(str(tick.bid)),
+                    Decimal(str(tick.ask)),
+                    spec.tick_size
+                    * settings.activation_tolerance_ticks.get(symbol, Decimal("0")),
+                )
+            except MarketDataError:
+                logger.debug("No lifecycle quote available for %s", symbol)
+        return quotes
+
+    def _run_timeframe(self, timeframe: str) -> None:
+        if self._signal_worker is None or timeframe != "M15":
+            self.collect_timeframe(timeframe)
+            return
+        current = datetime.now(UTC)
+        self._analysis_boundary = current.replace(
+            minute=current.minute // 15 * 15, second=0, microsecond=0
+        )
+        self._pending_candles.clear()
+        self._candle_retry_at = current + timedelta(seconds=20)
+        try:
+            self.collect_timeframe(timeframe, now=current)
+        except MarketDataError:
+            for symbol in self._mapper.all_mappings():
+                self._pending_candles[symbol] = {"M15", "H1"}
+            raise
+        self.evaluate_signals(now=current)
+
+    def _retry_candle_collection(self, now: datetime) -> None:
+        boundary = self._analysis_boundary
+        if boundary is None or not self._pending_candles:
+            return
+        if now >= boundary + timedelta(minutes=3):
+            logger.warning("Candle retry window closed for %s", boundary)
+            self._pending_candles.clear()
+            return
+        if self._candle_retry_at is not None and now < self._candle_retry_at:
+            return
+        self._candle_retry_at = now + timedelta(seconds=20)
+        missing = set().union(*self._pending_candles.values())
+        for timeframe in ("H1", "M15"):
+            if timeframe not in missing:
+                continue
+            try:
+                self.collect_timeframe(timeframe, now=now)
+            except MarketDataError:
+                logger.warning("Retry could not collect %s", timeframe)
+        self.evaluate_signals(now=now, symbols=set(self._pending_candles))
 
     def evaluate_signals(
-        self, *, now: datetime | None = None
+        self, *, now: datetime | None = None, symbols: set[str] | None = None
     ) -> list[WorkerEvaluationResult]:
         """Evaluate deterministic strategy, AI consensus, and risk for all symbols."""
         if self._signal_worker is None:
@@ -201,6 +255,8 @@ class MarketDataProcess:
             repo = MarketDataRepository(session)
 
             for canonical_symbol in self._mapper.all_mappings():
+                if symbols is not None and canonical_symbol not in symbols:
+                    continue
                 broker_symbol = self._mapper.resolve(canonical_symbol)
                 symbol_record = repo.get_symbol(canonical_symbol)
                 if symbol_record is None:
@@ -208,6 +264,25 @@ class MarketDataProcess:
 
                 m15_df = repo.get_candles_dataframe(symbol_record.id, "M15", limit=250)
                 h1_df = repo.get_candles_dataframe(symbol_record.id, "H1", limit=250)
+                boundary = self._analysis_boundary
+                if boundary is not None:
+                    h1_boundary = boundary.replace(minute=0)
+                    expected = {
+                        "H1": h1_boundary - timedelta(hours=1),
+                        "M15": boundary - timedelta(minutes=15),
+                    }
+                    missing = {
+                        timeframe
+                        for timeframe, frame in (("H1", h1_df), ("M15", m15_df))
+                        if frame.empty or frame.index[-1] != expected[timeframe]
+                    }
+                    if missing:
+                        self._pending_candles[canonical_symbol] = missing
+                        logger.info(
+                            "Waiting for %s candles: %s", canonical_symbol, missing
+                        )
+                        continue
+                    self._pending_candles.pop(canonical_symbol, None)
                 if len(m15_df) < 200 or len(h1_df) < 200:
                     logger.warning(
                         "skipping signal evaluation for %s: "
@@ -285,27 +360,42 @@ class MarketDataProcess:
                 eval_news_status = self._news_status
                 news_risk_info = None
                 if self._calendar_sync is not None:
+                    eval_news_status = "UNAVAILABLE"
                     try:
+                        sync_interval = (
+                            timedelta(minutes=30)
+                            if self._calendar_sync.has_fresh_data(current)
+                            else timedelta(minutes=5)
+                        )
                         if self._last_calendar_sync is None or (
                             current - self._last_calendar_sync
-                        ) > timedelta(minutes=30):
+                        ) >= sync_interval:
                             self._calendar_sync.sync(session, now=current)
                             self._last_calendar_sync = current
 
-                        news_risk_info = self._calendar_sync.get_risk_assessment(
-                            current,
-                            current_spread=d_ask - d_bid,
-                            m15_df=m15_df,
-                            session=session,
-                        )
-                        if not news_risk_info.can_trade or news_risk_info.is_blackout:
-                            eval_news_status = "BLACKOUT"
-                            logger.info(
-                                "XAU/USD trading blackout active: %s",
-                                "; ".join(news_risk_info.reasons),
+                        if not self._calendar_sync.has_fresh_data(current):
+                            logger.warning(
+                                "%s news status UNAVAILABLE: economic calendar",
+                                canonical_symbol,
                             )
                         else:
-                            eval_news_status = "CLEAR"
+                            news_risk_info = self._calendar_sync.get_risk_assessment(
+                                current,
+                                current_spread=d_ask - d_bid,
+                                m15_df=m15_df,
+                                session=session,
+                            )
+                            blackout = (
+                                not news_risk_info.can_trade
+                                or news_risk_info.is_blackout
+                            )
+                            eval_news_status = "BLACKOUT" if blackout else "CLEAR"
+                            if blackout:
+                                logger.info(
+                                    "%s blackout active: %s",
+                                    canonical_symbol,
+                                    "; ".join(news_risk_info.reasons),
+                                )
                     except Exception as err:
                         logger.warning("Error evaluating dynamic news risk: %s", err)
 
@@ -330,6 +420,7 @@ class MarketDataProcess:
                     session,
                     account_equity=equity_dec,
                     account_balance=balance_dec,
+                    broker_open_positions=acct.open_positions,
                     risk_per_trade=Decimal("0.005"),
                     max_daily_drawdown=Decimal("0.02"),
                     now=current,
@@ -344,7 +435,9 @@ class MarketDataProcess:
                     m15=m15_df,
                     bid=d_bid,
                     ask=d_ask,
-                    max_spread=Decimal("3.0"),
+                    max_spread=spec.tick_size * current_settings.max_spread_ticks.get(
+                        canonical_symbol, Decimal("30")
+                    ),
                     min_risk_reward=Decimal("2.0"),
                     news_status=eval_news_status,
                     account_equity=equity_dec,
@@ -489,20 +582,9 @@ class MarketDataProcess:
                     logger.exception("MT5 performance synchronization failed")
                 if self._lifecycle_notifier is not None:
                     try:
-                        bid_val: Decimal | None = None
-                        ask_val: Decimal | None = None
-                        try:
-                            tick = self._gateway.get_tick(
-                                self._mapper.resolve("XAUUSD")
-                            )
-                            bid_val = Decimal(str(tick.bid))
-                            ask_val = Decimal(str(tick.ask))
-                        except Exception:
-                            pass
                         sent_lifecycle = self._lifecycle_notifier.process_pending(
                             session,
-                            current_bid=bid_val,
-                            current_ask=ask_val,
+                            quotes=self._lifecycle_quotes(current),
                             now=current,
                         )
                         if sent_lifecycle:
@@ -554,7 +636,15 @@ def build_process(settings: Settings | None = None) -> MarketDataProcess:
     risk_engine = RiskEngine()
 
     ai_orchestrator: AIOrchestrator | None = None
-    if current.nvidia_api_key is not None:
+    if not current.ai_deterministic_only and (
+        current.nvidia_api_key is None
+        or not current.nvidia_api_key.get_secret_value().strip()
+    ):
+        raise ValueError(
+            "NVIDIA_API_KEY is required for AI validation. "
+            "Set BOT_AI_DETERMINISTIC_ONLY=true to explicitly disable AI validation."
+        )
+    if not current.ai_deterministic_only and current.nvidia_api_key is not None:
         analyst_a = NvidiaProvider(
             current.nvidia_api_key,
             model=current.nvidia_model_a,

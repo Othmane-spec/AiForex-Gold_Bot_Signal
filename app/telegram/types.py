@@ -37,6 +37,7 @@ class SignalNotification:
     rr_3: Decimal | None = None
     partial_tp_allocations: tuple[Decimal, ...] = ()
     trade_management_notes: tuple[str, ...] = ()
+    validation_mode: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

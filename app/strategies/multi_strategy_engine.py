@@ -133,22 +133,11 @@ class MultiStrategyEngine:
                 market_regime=h1_regime,
             )
 
-        # Detect contradictory signals (e.g. both BUY and SELL candidates generated)
-        directions = {c[0].decision for c in candidates}
-        if "BUY" in directions and "SELL" in directions:
-            return StrategyDecision(
-                decision="NO_TRADE",
-                symbol=context.symbol,
-                direction=None,
-                reason="conflicting directional signals detected across strategies",
-                market_regime=h1_regime,
-            )
-
         # Sort by confluence score descending
         candidates.sort(key=lambda item: item[1].total_score, reverse=True)
         best_decision, best_confluence = candidates[0]
 
-        # Enforce minimum confluence threshold (>= 70)
+        # Keep the score of the strongest setup when none meets the threshold.
         if best_confluence.total_score < ConfluenceEngine.ACCEPTABLE_THRESHOLD:
             return StrategyDecision(
                 decision="NO_TRADE",
@@ -160,6 +149,20 @@ class MultiStrategyEngine:
                 ),
                 confidence_score=best_confluence.total_score,
                 strategy_name=best_decision.strategy_name,
+                market_regime=h1_regime,
+            )
+
+        directions = {
+            decision.decision
+            for decision, confluence in candidates
+            if confluence.total_score >= ConfluenceEngine.ACCEPTABLE_THRESHOLD
+        }
+        if "BUY" in directions and "SELL" in directions:
+            return StrategyDecision(
+                decision="NO_TRADE",
+                symbol=context.symbol,
+                direction=None,
+                reason="conflicting directional signals detected across strategies",
                 market_regime=h1_regime,
             )
 

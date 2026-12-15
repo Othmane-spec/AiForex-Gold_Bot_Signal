@@ -83,7 +83,7 @@ def test_compute_portfolio_risk_snapshot_from_db_trades() -> None:
             session.flush()
             trade = PerformanceTrade(
                 signal_id=sig.id,
-                source="SIMULATED",
+                source="ACTUAL",
                 status=status,
                 outcome="OPEN" if status == "OPEN" else "LOSS",
                 entry_price=Decimal("2650"),
@@ -95,6 +95,19 @@ def test_compute_portfolio_risk_snapshot_from_db_trades() -> None:
                 performance_metadata={},
             )
             session.add(trade)
+            session.add(
+                PerformanceTrade(
+                    signal_id=sig.id,
+                    source="SIMULATED",
+                    status=status,
+                    outcome="OPEN" if status == "OPEN" else "WIN",
+                    entry_price=trade.entry_price,
+                    realized_pnl=None if status == "OPEN" else Decimal("5000"),
+                    opened_at=trade.opened_at,
+                    closed_at=trade.closed_at,
+                    performance_metadata={},
+                )
+            )
         session.commit()
 
         snap = compute_portfolio_risk_snapshot(
@@ -109,3 +122,13 @@ def test_compute_portfolio_risk_snapshot_from_db_trades() -> None:
         assert snap.consecutive_losses == 3
         assert snap.cooldown_active is True
         assert snap.daily_risk_allocated == Decimal("0.020")
+
+        live_snapshot = compute_portfolio_risk_snapshot(
+            session,
+            account_equity=Decimal("10000"),
+            broker_open_positions=0,
+            now=now,
+        )
+        assert live_snapshot.simultaneous_trades == 0
+        assert live_snapshot.daily_drawdown == snap.daily_drawdown
+        assert live_snapshot.cooldown_active == snap.cooldown_active

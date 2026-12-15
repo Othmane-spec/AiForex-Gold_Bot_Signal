@@ -25,9 +25,13 @@ def calculate_pips(
     exit_or_current_price: Decimal,
     *,
     point: Decimal | None = None,
+    symbol: str = "XAUUSD",
 ) -> Decimal:
-    """Calculate signed gross pips for XAUUSD from entry to exit/current price."""
-    pip_size = xauusd_pip_size(point)
+    """Calculate signed pips using the instrument's quote convention."""
+    if symbol.startswith("XAU"):
+        pip_size = xauusd_pip_size(point)
+    else:
+        pip_size = Decimal("0.01") if symbol.endswith("JPY") else Decimal("0.0001")
     upper_dir = direction.strip().upper()
     if upper_dir == "BUY":
         move = exit_or_current_price - entry_price

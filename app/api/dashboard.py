@@ -38,6 +38,7 @@ from app.learning.tp_sl_backtester import TpSlBacktestEngine
 from app.logging_config import get_recent_logs
 from app.monitoring.health import OperationalStatusService
 from app.performance.metrics import MetricTrade, calculate_metrics
+from app.performance.simulation import simulation_pnl_usd
 from app.telegram.authorization import TelegramAuthorization
 from app.telegram.branding import TelegramBrandingService
 from app.telegram.delivery import (
@@ -387,6 +388,12 @@ class DashboardSystemHealth(BaseModel):
     components: list[DashboardComponentHealth]
 
 
+def _display_trade_pnl(trade: PerformanceTrade) -> Decimal | None:
+    if trade.source == "SIMULATED":
+        return simulation_pnl_usd(trade.realized_r)
+    return trade.realized_pnl
+
+
 def _require_dashboard_token(
     authorization: Annotated[str | None, Header()] = None,
 ) -> None:
@@ -412,6 +419,17 @@ def _require_dashboard_token(
             detail="dashboard authentication required",
             headers={"WWW-Authenticate": "Bearer"},
         )
+
+
+def _require_dashboard_admin(
+    authorization: Annotated[str | None, Header()] = None,
+) -> None:
+    configured = get_settings().dashboard_admin_token
+    if configured is None or authorization is None or not compare_digest(
+        authorization.encode(),
+        f"Bearer {configured.get_secret_value().strip()}".encode(),
+    ):
+        raise HTTPException(status_code=403, detail="dashboard administrator required")
 
 
 class SimpleTTLCache:
@@ -619,15 +637,7 @@ def get_performance(
         )
 
         total_pnl = sum(
-            (
-                t.realized_pnl
-                or (
-                    t.realized_r * Decimal("500")
-                    if t.realized_r is not None
-                    else Decimal("0")
-                )
-                for t in closed_trades
-            ),
+            (_display_trade_pnl(t) or Decimal("0") for t in closed_trades),
             Decimal("0"),
         )
         average_r = (
@@ -693,11 +703,7 @@ def get_performance(
                 point = daily_data.setdefault(
                     day, {"pnl": Decimal("0"), "wins": 0, "losses": 0}
                 )
-                pnl = t.realized_pnl or (
-                    t.realized_r * Decimal("500")
-                    if t.realized_r is not None
-                    else Decimal("0")
-                )
+                pnl = _display_trade_pnl(t) or Decimal("0")
                 point["pnl"] = point["pnl"] + pnl
                 if t.outcome in ("WIN", "PARTIAL_WIN"):
                     point["wins"] = point["wins"] + 1
@@ -718,12 +724,7 @@ def get_performance(
                 MetricTrade(
                     t.outcome,
                     t.realized_r or Decimal("0"),
-                    t.realized_pnl
-                    or (
-                        t.realized_r * Decimal("500")
-                        if t.realized_r is not None
-                        else None
-                    ),
+                    _display_trade_pnl(t),
                 )
                 for t in closed_trades
             ]
@@ -906,12 +907,7 @@ def list_performance_trades(
                     tp2_hit="HIT" if "TP2" in trade_exits else "NOT HIT",
                     tp3_hit="HIT" if "TP3" in trade_exits else "NOT HIT",
                     sl_hit="HIT" if "SL" in trade_exits else "NOT HIT",
-                    realized_pnl=trade.realized_pnl
-                    or (
-                        trade.realized_r * Decimal("500")
-                        if trade.realized_r is not None
-                        else None
-                    ),
+                    realized_pnl=_display_trade_pnl(trade),
                     realized_r=trade.realized_r,
                     opened_at=trade.opened_at,
                     closed_at=trade.closed_at,
@@ -968,7 +964,9 @@ def performance_breakdown(
                 continue
             grouped.setdefault(key, []).append(
                 MetricTrade(
-                    trade.outcome, trade.realized_r or Decimal("0"), trade.realized_pnl
+                    trade.outcome,
+                    trade.realized_r or Decimal("0"),
+                    _display_trade_pnl(trade),
                 )
             )
         result = []
@@ -1852,9 +1850,7 @@ def get_notification_settings() -> NotificationSettingsResponse:
     """Return current Telegram notification preferences and connection status."""
     session = _dashboard_session()
     try:
-        pref = NotificationPreferenceRepository().get_or_create(session)
-        session.commit()
-        _dashboard_cache.clear()
+        pref = NotificationPreferenceRepository().get_or_default(session)
         return _build_settings_response(pref)
     finally:
         session.close()
@@ -1863,7 +1859,7 @@ def get_notification_settings() -> NotificationSettingsResponse:
 @router.put(
     "/notifications/settings",
     response_model=NotificationSettingsResponse,
-    dependencies=[Depends(_require_dashboard_token)],
+    dependencies=[Depends(_require_dashboard_admin)],
 )
 def update_notification_settings(
     payload: NotificationSettingsUpdate,
@@ -1885,7 +1881,7 @@ def update_notification_settings(
 @router.post(
     "/notifications/test",
     response_model=NotificationTestResponse,
-    dependencies=[Depends(_require_dashboard_token)],
+    dependencies=[Depends(_require_dashboard_admin)],
 )
 def send_test_notification() -> NotificationTestResponse:
     """Send a branded test notification to all configured Telegram chats."""
@@ -1949,7 +1945,7 @@ def preview_notification_report(
     """Render a live preview of the daily or weekly report from DB history."""
     session = _dashboard_session()
     try:
-        pref = NotificationPreferenceRepository().get_or_create(session)
+        pref = NotificationPreferenceRepository().get_or_default(session)
         formatter = TelegramMessageFormatter(
             timezone_name=pref.timezone, language=pref.language
         )

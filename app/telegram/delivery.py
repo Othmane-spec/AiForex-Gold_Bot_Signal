@@ -53,6 +53,13 @@ class NotificationPreferenceRepository:
         self._settings = settings or get_settings()
 
     def get_or_create(self, session: Session) -> NotificationPreference:
+        pref = self.get_or_default(session)
+        if pref not in session:
+            session.add(pref)
+            session.flush()
+        return pref
+
+    def get_or_default(self, session: Session) -> NotificationPreference:
         pref = session.scalar(
             select(NotificationPreference).where(
                 NotificationPreference.singleton_key == "default"
@@ -76,8 +83,6 @@ class NotificationPreferenceRepository:
                 brand_name="XAUUSD Gold Signal Engine",
                 updated_at=datetime.now(UTC),
             )
-            session.add(pref)
-            session.flush()
         return pref
 
 

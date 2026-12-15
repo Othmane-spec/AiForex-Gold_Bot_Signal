@@ -64,6 +64,13 @@ class TelegramMessageFormatter:
             if signal.trading_session
             else ""
         )
+        validation_labels = {
+            "DETERMINISTIC_ONLY": "Strategy and risk checks",
+            "SINGLE_AI": "Strategy, risk checks and one AI model",
+            "DUAL_AI": "Strategy, risk checks and two AI models",
+        }
+        validation = validation_labels.get(signal.validation_mode or "")
+        validation_line = f"🧠 Validation: <b>{validation}</b>\n" if validation else ""
         reasons_block = ""
         if signal.reasons:
             escaped_reasons = "\n".join(f"• {escape(r)}" for r in signal.reasons[:3])
@@ -81,7 +88,8 @@ class TelegramMessageFormatter:
             f"{strategy_line}"
             f"📊 Risk/Reward: <b>1:{signal.risk_reward}</b>\n"
             f"⏱ Timeframe: <b>{escape(signal.timeframe)}</b>\n"
-            f"🧠 AI Confidence: <b>{conf_str}</b>\n"
+            f"📊 Confluence: <b>{conf_str}</b>\n"
+            f"{validation_line}"
             f"{session_line}"
             f"📅 Date: {escape(self._fmt_dt(signal.generated_at))}\n"
             f"{reasons_block}\n"

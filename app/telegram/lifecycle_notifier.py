@@ -1,7 +1,7 @@
 """Automated trade lifecycle notifier for live, progress, and completed events."""
 
 import logging
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import UUID
@@ -14,6 +14,7 @@ from app.database.models.entities import (
     NotificationDelivery,
     PerformanceTrade,
     Signal,
+    Symbol,
     TradeExit,
 )
 from app.monitoring.metrics import TradingMetrics
@@ -57,6 +58,7 @@ class TradeLifecycleNotifier:
         *,
         current_bid: Decimal | None = None,
         current_ask: Decimal | None = None,
+        quotes: Mapping[str, tuple[Decimal, Decimal, Decimal]] | None = None,
         now: datetime | None = None,
     ) -> int:
         """Inspect active/closed trades and send any unseen lifecycle alerts."""
@@ -83,8 +85,9 @@ class TradeLifecycleNotifier:
 
         lookback_cutoff = current - timedelta(hours=48)
         rows = session.execute(
-            select(PerformanceTrade, Signal)
+            select(PerformanceTrade, Signal, Symbol.canonical_name)
             .join(Signal, Signal.id == PerformanceTrade.signal_id)
+            .join(Symbol, Symbol.id == Signal.symbol_id)
             .where(
                 Signal.status != "REJECTED",
                 Signal.generated_at >= lookback_cutoff,
@@ -96,7 +99,8 @@ class TradeLifecycleNotifier:
         ).all()
 
         sent_count = 0
-        for trade, signal in rows:
+        for trade, signal, symbol in rows:
+            bid, ask, _ = self._quote(symbol, quotes, current_bid, current_ask)
             entry_price = trade.entry_price or (
                 signal.entry_max if signal.direction == "BUY" else signal.entry_min
             )
@@ -128,14 +132,14 @@ class TradeLifecycleNotifier:
             # 1. TRADE IS NOW LIVE (only once per activation)
             if trade.opened_at is not None and trade.status == "OPEN":
                 live_price = (
-                    current_bid if signal.direction == "BUY" else current_ask
+                    bid if signal.direction == "BUY" else ask
                 ) or entry_price
                 floating_pips = calculate_pips(
-                    signal.direction, entry_price, live_price
+                    signal.direction, entry_price, live_price, symbol=symbol
                 )
                 live_event = TradeLiveEvent(
                     signal_id=signal.id,
-                    symbol="XAUUSD",
+                    symbol=symbol,
                     direction=signal.direction,
                     entry_price=entry_price,
                     current_price=live_price,
@@ -191,7 +195,7 @@ class TradeLifecycleNotifier:
                 event_label = label_map.get(target_upper, "PARTIAL_CLOSE")
                 remaining = tuple(t for t in all_targets if t not in seen_targets)
                 realized_pips = calculate_pips(
-                    signal.direction, entry_price, exit_row.price
+                    signal.direction, entry_price, exit_row.price, symbol=symbol
                 )
                 pos_status = (
                     "CLOSED"
@@ -202,7 +206,7 @@ class TradeLifecycleNotifier:
                 )
                 progress_event = TradeProgressEvent(
                     signal_id=signal.id,
-                    symbol="XAUUSD",
+                    symbol=symbol,
                     direction=signal.direction,
                     event_label=event_label,
                     trigger_price=exit_row.price,
@@ -239,14 +243,15 @@ class TradeLifecycleNotifier:
                 last_exit = exits[-1] if exits else None
                 exit_price = last_exit.price if last_exit else entry_price
                 gross_pips = self._compute_weighted_pips(
-                    signal.direction, entry_price, exits, fallback_exit=exit_price
+                    signal.direction, entry_price, exits,
+                    fallback_exit=exit_price, symbol=symbol,
                 )
                 # Net pips matches gross pips for simulated trades
                 net_pips = gross_pips
                 result_label = self._resolve_result_label(trade.outcome, exits)
                 completed_event = TradeCompletedEvent(
                     signal_id=signal.id,
-                    symbol="XAUUSD",
+                    symbol=symbol,
                     direction=signal.direction,
                     entry_price=entry_price,
                     exit_price=exit_price,
@@ -288,8 +293,9 @@ class TradeLifecycleNotifier:
             .correlate(Signal)
             .exists()
         )
-        active_signals = session.scalars(
-            select(Signal)
+        active_signals = session.execute(
+            select(Signal, Symbol.canonical_name)
+            .join(Symbol, Symbol.id == Signal.symbol_id)
             .where(
                 Signal.status.in_(("SENT", "ACCEPTED", "EXECUTED")),
                 Signal.generated_at >= lookback_cutoff,
@@ -301,7 +307,10 @@ class TradeLifecycleNotifier:
             .limit(20)
         ).all()
 
-        for signal in active_signals:
+        for signal, symbol in active_signals:
+            bid, ask, tolerance = self._quote(
+                symbol, quotes, current_bid, current_ask
+            )
             chat_reply_ids = {}
             for chat_id in self._chat_ids:
                 orig_msg_id = self._delivery.get_original_signal_message_id(
@@ -316,7 +325,7 @@ class TradeLifecycleNotifier:
                 signal.entry_max if signal.direction == "BUY" else signal.entry_min
             )
             live_quote: Decimal | None = (
-                current_ask if signal.direction == "BUY" else current_bid
+                ask if signal.direction == "BUY" else bid
             )
             activated_at: datetime | None = None
 
@@ -330,14 +339,14 @@ class TradeLifecycleNotifier:
                 ) <= timedelta(minutes=20):
                     if (
                         signal.direction == "SELL"
-                        and signal.entry_min - Decimal("5.0")
+                        and signal.entry_min - tolerance
                         <= live_quote
                         <= signal.entry_max
                     ) or (
                         signal.direction == "BUY"
                         and signal.entry_min
                         <= live_quote
-                        <= signal.entry_max + Decimal("5.0")
+                        <= signal.entry_max + tolerance
                     ):
                         activated_at = current
 
@@ -373,11 +382,11 @@ class TradeLifecycleNotifier:
 
             effective_price = live_quote if live_quote is not None else entry_price_val
             floating_pips = calculate_pips(
-                signal.direction, entry_price_val, effective_price
+                signal.direction, entry_price_val, effective_price, symbol=symbol
             )
             live_event = TradeLiveEvent(
                 signal_id=signal.id,
-                symbol="XAUUSD",
+                symbol=symbol,
                 direction=signal.direction,
                 entry_price=entry_price_val,
                 current_price=effective_price,
@@ -408,18 +417,35 @@ class TradeLifecycleNotifier:
         return sent_count
 
     @staticmethod
+    def _quote(
+        symbol: str,
+        quotes: Mapping[str, tuple[Decimal, Decimal, Decimal]] | None,
+        bid: Decimal | None,
+        ask: Decimal | None,
+    ) -> tuple[Decimal | None, Decimal | None, Decimal]:
+        if quotes is None and symbol == "XAUUSD":
+            return bid, ask, Decimal("5")
+        if quotes is not None and symbol in quotes:
+            return quotes[symbol]
+        return None, None, Decimal("0")
+
+    @staticmethod
     def _compute_weighted_pips(
         direction: str,
         entry_price: Decimal,
         exits: Sequence[TradeExit],
         *,
         fallback_exit: Decimal,
+        symbol: str = "XAUUSD",
     ) -> Decimal:
         if not exits:
-            return calculate_pips(direction, entry_price, fallback_exit)
+            return calculate_pips(direction, entry_price, fallback_exit, symbol=symbol)
         total = Decimal("0")
         for ex in exits:
-            total += calculate_pips(direction, entry_price, ex.price) * ex.allocation
+            total += (
+                calculate_pips(direction, entry_price, ex.price, symbol=symbol)
+                * ex.allocation
+            )
         return total.quantize(Decimal("0.1"))
 
     @staticmethod
