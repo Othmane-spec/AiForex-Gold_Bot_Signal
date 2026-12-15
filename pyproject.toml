@@ -68,5 +68,9 @@ python_version = "3.12"
 strict = true
 plugins = ["pydantic.mypy"]
 
+[[tool.mypy.overrides]]
+module = ["anthropic", "mcp.*"]
+ignore_missing_imports = true
+
 [tool.setuptools.packages.find]
 include = ["app*"]
