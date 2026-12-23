@@ -75,8 +75,10 @@ class EMAPullbackStrategy:
         # RSI momentum confirmation (> 42)
         rsi_confirmed = rsi_14 >= 42.0
 
-        # Bullish confirmation candle (green candle or rejection wick)
-        bullish_candle = m15_close >= m15_open and m15_close >= m15_ema20 * 0.999
+        # Bullish confirmation candle (ATR-relative hold near/above EMA20)
+        bullish_candle = (
+            m15_close >= m15_open and m15_close >= m15_ema20 - 0.1 * atr_14
+        )
 
         return bool(pullback_detected and rsi_confirmed and bullish_candle)
 
@@ -120,8 +122,10 @@ class EMAPullbackStrategy:
         # RSI momentum confirmation (< 58)
         rsi_confirmed = rsi_14 <= 58.0
 
-        # Bearish confirmation candle (red candle or rejection wick)
-        bearish_candle = m15_close <= m15_open and m15_close <= m15_ema20 * 1.001
+        # Bearish confirmation candle (ATR-relative hold near/below EMA20)
+        bearish_candle = (
+            m15_close <= m15_open and m15_close <= m15_ema20 + 0.1 * atr_14
+        )
 
         return bool(pullback_detected and rsi_confirmed and bearish_candle)
 

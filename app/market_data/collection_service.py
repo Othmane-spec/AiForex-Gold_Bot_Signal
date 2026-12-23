@@ -54,13 +54,10 @@ class FreshnessMonitor:
         )
         newest_close = newest.open_time + timeframe_interval(newest.timeframe)
         age = now - newest_close
-        if age > self._maximum_age:
-            from app.market_data.data_validator import is_market_closure
-
-            if not is_market_closure(newest_close, now):
-                raise MarketDataUnavailableError(
-                    f"market data is stale: newest candle age={age}"
-                )
+        if age < timedelta(0) or age > self._maximum_age:
+            raise MarketDataUnavailableError(
+                f"market data is stale or future: newest candle age={age}"
+            )
 
 
 class MarketDataCollectionService:
@@ -119,11 +116,14 @@ class MarketDataCollectionService:
                         canonical_symbol, timeframe, start, end
                     )
                     candles = self._validator.validate_candles(
-                        candle
-                        for candle in self._collector.normalize(
-                            rows, canonical_symbol, timeframe, now=current
-                        )
-                        if candle.is_complete
+                        (
+                            candle
+                            for candle in self._collector.normalize(
+                                rows, canonical_symbol, timeframe, now=current
+                            )
+                            if candle.is_complete
+                        ),
+                        now=current,
                     )
                     candles = self._validator.validate_gaps(candles)
                     if self._freshness is not None:
@@ -136,7 +136,9 @@ class MarketDataCollectionService:
                         self._metrics.data_age_seconds.labels(
                             canonical_symbol, timeframe.upper()
                         ).set((current - newest).total_seconds())
-                    self._repository.store_candles(candles, symbol_id)
+                    self._repository.store_candles(
+                        candles, symbol_id, verify_snapshot=True
+                    )
                     return CollectionResult(
                         symbol=canonical_symbol,
                         timeframe=timeframe.upper(),

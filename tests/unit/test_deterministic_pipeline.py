@@ -61,6 +61,7 @@ def _values() -> SignalPipelineInput:
         ask=Decimal("2001"),
         max_spread=Decimal("3"),
         min_risk_reward=Decimal("2"),
+        rr_basis="FINAL_TARGET",
         m15_pullback=True,
         bullish_confirmation=True,
         bearish_confirmation=False,
@@ -138,3 +139,37 @@ def test_pipeline_rejects_stale_prices_before_validation() -> None:
     assert result.risk is not None
     assert not result.risk.accepted
     assert "prices are stale" in result.risk.reasons
+
+
+def test_phase4_pipeline_rejects_no_structural_objective() -> None:
+    values = replace(_values(), rr_basis="NET_WEIGHTED")
+    with patch(
+        "app.pipeline.deterministic.analyze_multi_timeframe", return_value=_analysis()
+    ):
+        result = _pipeline().evaluate(values)
+    assert result.risk is None
+    assert result.strategy.decision == "NO_TRADE"
+    assert "confirmed H1" in result.strategy.reason
+
+
+def test_phase4_pipeline_structural_rr_gate() -> None:
+    for level, accepted in ((2050.0, False), (2070.0, True)):
+        values = _values()
+        h1 = values.h1.copy()
+        h1.loc[h1.index[-5], "high"] = level
+        values = replace(
+            values,
+            h1=h1,
+            generated_at=h1.index[-1].to_pydatetime() + timedelta(hours=1),
+            rr_basis="NET_WEIGHTED",
+        )
+        with patch(
+            "app.pipeline.deterministic.analyze_multi_timeframe",
+            return_value=_analysis(),
+        ):
+            result = _pipeline().evaluate(values)
+        assert result.risk is not None and result.risk.plan is not None
+        assert result.risk.accepted is accepted
+        assert (result.risk.plan.net_weighted_rr >= values.min_risk_reward) is accepted
+        assert result.strategy.take_profit_2 == Decimal(str(level))
+        assert result.strategy.take_profit_3 is None

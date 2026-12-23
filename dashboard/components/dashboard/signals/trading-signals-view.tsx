@@ -281,10 +281,11 @@ export function TradingSignalsView({
                   </p>
                 </div>
                 <div>
-                  <p className="text-xs text-muted-foreground">Risk / Reward</p>
+                  <p className="text-xs text-muted-foreground">RR dernier TP</p>
                   <p className="font-mono">
                     1:{fmtPrice(selectedSignal.risk_reward)}
                   </p>
+                  <p className="text-xs text-muted-foreground">RR net pondéré estimé : {selectedSignal.weighted_net_rr == null ? "Non évalué (ancien signal)" : `1:${Number(selectedSignal.weighted_net_rr).toFixed(3)}`}</p>
                 </div>
                 <div>
                   <p className="text-xs text-muted-foreground">Stop Loss</p>

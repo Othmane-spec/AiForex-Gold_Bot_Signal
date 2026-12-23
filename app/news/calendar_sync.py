@@ -128,9 +128,16 @@ class CalendarSyncManager:
             self._coverage = self._provider.coverage(current_time)
         else:
             self._coverage = start_time, end_time
+        past_missing_actual = sum(
+            1
+            for item in fetched_items
+            if item.scheduled_at < current_time and item.actual_value is None
+        )
         logger.info(
-            "Calendar sync complete: %d events processed, sentiment=%s (%d)",
+            "Calendar sync complete: %d events processed, "
+            "%d past events without actual value, sentiment=%s (%d)",
             upserted_count,
+            past_missing_actual,
             sentiment_summary["current_bias"],
             sentiment_summary["net_score"],
         )

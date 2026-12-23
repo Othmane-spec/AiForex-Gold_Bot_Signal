@@ -1,9 +1,11 @@
 """Risk-engine input and output types."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal
 
 from app.market_data.types import SymbolSpecification
+from app.risk.plan import PlanRisk
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,6 +40,20 @@ class RiskContext:
     commission_per_lot: Decimal = Decimal("0")
     slippage: Decimal = Decimal("0")
     include_spread_in_sizing: bool = False
+    targets: tuple[Decimal | None, ...] = ()
+    allocations: tuple[Decimal, ...] = ()
+    breakeven_mode: str = "NONE"
+    entry_min: Decimal | None = None
+    entry_max: Decimal | None = None
+    rr_basis: str = "NET_WEIGHTED"
+    account_currency: str = "USD"
+    currency_digits: int = 2
+    margin_free: Decimal | None = None
+    broker_estimate: (
+        Callable[[str, Decimal, Decimal, Decimal], tuple[Decimal, Decimal]] | None
+    ) = None
+    require_broker_checks: bool = False
+    portfolio_reasons: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,3 +66,8 @@ class RiskAssessment:
     monetary_risk: Decimal | None
     risk_reward: Decimal | None
     status: str = "APPROVED"  # "APPROVED" or "REJECTED"
+    plan: PlanRisk | None = None
+    rr_basis: str = "NET_WEIGHTED"
+    broker_margin: Decimal | None = None
+    broker_stop_loss_money: Decimal | None = None
+    currency: str = "USD"

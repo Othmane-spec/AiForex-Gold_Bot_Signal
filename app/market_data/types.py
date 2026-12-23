@@ -49,6 +49,11 @@ class SymbolSpecification:
     volume_max: Decimal
     volume_step: Decimal
     currency_profit: str
+    tick_value_loss: Decimal | None = None
+    tick_value_profit: Decimal | None = None
+    stops_level_points: int | None = None
+    volume_limit: Decimal | None = None
+    captured_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,3 +66,6 @@ class AccountSnapshot:
     margin_free: Decimal
     captured_at: datetime
     open_positions: int | None = None
+    account_key: str | None = None
+    pending_orders: int | None = None
+    currency_digits: int = 2

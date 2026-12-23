@@ -655,11 +655,11 @@ def test_live_signal_activation_without_performance_trade_row(symbol: str) -> No
         )
         assert sent == 1
         assert len(sender.messages) == 2
-        assert "TRADE IS NOW LIVE" in sender.messages[1][1]
+        assert "NO EXECUTION CONFIRMED" in sender.messages[1][1]
         assert symbol in sender.messages[1][1]
         delivery = session.scalar(
             select(NotificationDelivery).where(
-                NotificationDelivery.event_key == f"trade-live:{sig.id}:42"
+                NotificationDelivery.event_key == f"price-observation:{sig.id}:42"
             )
         )
         assert delivery is not None

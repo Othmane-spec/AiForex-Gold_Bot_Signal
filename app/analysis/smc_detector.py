@@ -256,12 +256,12 @@ def detect_market_structure_shift(
     lookback_after_sweep: int = 10,
 ) -> MarketStructureShiftResult | None:
     """Confirm a Market Structure Shift (MSS) after a confirmed liquidity sweep."""
-    if sweep.candle_index >= len(data):
+    if sweep.candle_index >= len(data) or lookback_after_sweep <= 0:
         return None
 
     swings = confirmed_swings(data)
     sweep_idx = sweep.candle_index
-    subsequent = data.iloc[sweep_idx:]
+    subsequent = data.iloc[sweep_idx : sweep_idx + lookback_after_sweep + 1]
 
     if subsequent.empty:
         return None

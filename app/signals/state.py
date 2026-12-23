@@ -7,6 +7,8 @@ from enum import StrEnum
 from typing import Protocol
 from uuid import UUID
 
+from app.performance.broker_history import BrokerClaim
+
 
 class SignalStatus(StrEnum):
     """Allowed durable signal states."""
@@ -17,8 +19,10 @@ class SignalStatus(StrEnum):
     ACCEPTED = "ACCEPTED"
     REJECTED = "REJECTED"
     EXECUTION_CONFIRMED = "EXECUTION_CONFIRMED"
+    CLOSE_REPORTED = "CLOSE_REPORTED"
     CLOSED = "CLOSED"
     EXPIRED = "EXPIRED"
+    CANCELLED = "CANCELLED"
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,6 +34,14 @@ class ExecutionRecord:
     entry_price: Decimal | None = None
     volume: Decimal | None = None
     broker_ticket: str | None = None
+    claim: BrokerClaim | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class LifecycleEvent:
+    type: str
+    actor_id: str
+    at: datetime
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +65,8 @@ class SignalRecord:
     expires_at: datetime
     execution: ExecutionRecord | None = None
     outcome: OutcomeRecord | None = None
+    generated_at: datetime | None = None
+    events: tuple[LifecycleEvent, ...] = ()
 
 
 class SignalLifecycleError(RuntimeError):

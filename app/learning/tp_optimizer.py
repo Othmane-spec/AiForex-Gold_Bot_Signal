@@ -203,24 +203,32 @@ class TakeProfitOptimizer:
                 }
             )
 
+        sorted_mfe = sorted(mfe_r_list)
+        mid = len(sorted_mfe) // 2
+        median_mfe = (
+            (sorted_mfe[mid - 1] + sorted_mfe[mid]) / 2
+            if len(sorted_mfe) % 2 == 0
+            else sorted_mfe[mid]
+        )
+        sample_note = (
+            f"Échantillon limité (n={total_trades} < 30) : interpréter avec prudence."
+            if total_trades < 30
+            else f"Échantillon analysé : n={total_trades} trades clôturés."
+        )
         insights = [
             (
-                f"Sur XAUUSD, {tp1_rate}% des trades atteignent TP1 (1.0R), mais "
-                f"{reversal_rate}% de ces trades refluent vers Break-Even avant "
-                "d'atteindre TP2 (2.0R)."
+                f"TP1 atteint sur {tp1_rate}% des trades, TP2 sur {tp2_rate}%, "
+                f"TP3 sur {tp3_rate}%, SL sur {sl_rate}%."
             ),
             (
-                "L'excursion favorable moyenne (MFE) se stabilise à 1.15R - 1.35R "
-                "sur l'or avant essoufflement du momentum."
+                f"Retournement après TP1 (sans atteindre TP2) : {reversal_rate}% "
+                "des trades ayant touché TP1."
             ),
             (
-                "Recommandation empirique : Sécuriser au minimum 40% à 50% sur TP1, "
-                "et recalibrer un TP2 intermédiaire à 1.5R au lieu de 2.0R."
+                f"Excursion favorable (MFE) moyenne {avg_mfe}R "
+                f"(médiane {median_mfe:.2f}R) | MAE moyenne {avg_mae}R."
             ),
-            (
-                "L'ajustement immédiat du Stop Loss à Break-Even après TP1 a protégé "
-                "100% du capital résiduel contre des pertes complètes."
-            ),
+            sample_note,
         ]
 
         return TpAnalyticsSummary(

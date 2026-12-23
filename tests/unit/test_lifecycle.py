@@ -51,7 +51,7 @@ def test_execution_and_closure_are_distinct_and_recorded() -> None:
     service.report_closed(
         signal_id, "42", Decimal("2010"), Decimal("50"), Decimal("2"), "WIN"
     )
-    assert store.record.status == SignalStatus.CLOSED
+    assert store.record.status == SignalStatus.CLOSE_REPORTED
     assert store.record.outcome is not None
 
 

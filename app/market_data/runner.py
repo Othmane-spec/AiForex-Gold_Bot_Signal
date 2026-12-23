@@ -6,7 +6,8 @@ from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from threading import Event
-from typing import Protocol, runtime_checkable
+from time import monotonic
+from typing import Any, Protocol, runtime_checkable
 
 from app.ai.audit_service import AIAuditService
 from app.ai.base_provider import BaseAIProvider
@@ -16,6 +17,7 @@ from app.ai.fallback_manager import FallbackManager
 from app.ai.nvidia_provider import NvidiaProvider
 from app.ai.orchestrator import AIOrchestrator
 from app.ai.providers import ClaudeClient, GeminiClient, GPTClient
+from app.analysis.indicators import EMA200_WARMUP_BARS
 from app.config import Settings, get_settings
 from app.database.repositories import (
     EconomicEventRepository,
@@ -31,6 +33,11 @@ from app.market_data.collection_service import (
     MarketDataCollectionService,
 )
 from app.market_data.data_validator import DataValidator
+from app.market_data.decision_quality import (
+    expected_open,
+    validate_decision_frames,
+    validate_ema200_history,
+)
 from app.market_data.errors import MarketDataError
 from app.market_data.mt5_connector import MetaTrader5Connector, MT5Gateway
 from app.market_data.repository import MarketDataRepository
@@ -39,7 +46,7 @@ from app.market_data.symbol_mapper import SymbolMapper
 from app.monitoring.alerts import Alert, AlertService
 from app.monitoring.metrics import TradingMetrics
 from app.news.calendar_sync import CalendarSyncManager
-from app.performance.mt5_sync import sync_closed_mt5_trades
+from app.performance.mt5_sync import configured_deal_clock, sync_closed_mt5_trades
 from app.performance.simulation import evaluate_expired_signals
 from app.pipeline.signal_worker import (
     SignalGenerationWorker,
@@ -47,7 +54,11 @@ from app.pipeline.signal_worker import (
     WorkerEvaluationResult,
 )
 from app.risk.risk_engine import RiskEngine
-from app.risk.state_tracker import compute_portfolio_risk_snapshot
+from app.risk.state_tracker import (
+    compute_portfolio_risk_snapshot,
+    lock_risk_reservations,
+)
+from app.signals.repository import expire_due_signals
 from app.strategies.breakout_retest import BreakoutRetestStrategy
 from app.strategies.ema_pullback import EMAPullbackStrategy
 from app.strategies.liquidity_sweep_mss import LiquiditySweepMSSStrategy
@@ -122,6 +133,7 @@ class MarketDataProcess:
         self._candle_retry_at: datetime | None = None
         self._pending_candles: dict[str, set[str]] = {}
         self._analysis_boundary: datetime | None = None
+        self._verified_h1_open: datetime | None = None
         self._scheduler = MarketDataScheduler(
             {
                 "M15": lambda: self._run_timeframe("M15"),
@@ -168,13 +180,9 @@ class MarketDataProcess:
         for symbol, broker_symbol in self._mapper.all_mappings().items():
             try:
                 tick = self._gateway.get_tick(broker_symbol)
-                timestamp = tick.timestamp
-                if timestamp.tzinfo is None:
-                    timestamp = timestamp.replace(tzinfo=UTC)
-                if abs((now - timestamp).total_seconds()) > (
-                    settings.market_data_max_tick_age_seconds
-                ):
-                    continue
+                DataValidator(settings.market_data_max_tick_age_seconds).validate_tick(
+                    tick, now=now
+                )
                 spec = self._gateway.get_symbol_specification(broker_symbol)
                 quotes[symbol] = (
                     Decimal(str(tick.bid)),
@@ -188,7 +196,14 @@ class MarketDataProcess:
 
     def _run_timeframe(self, timeframe: str) -> None:
         if self._signal_worker is None or timeframe != "M15":
-            self.collect_timeframe(timeframe)
+            current = datetime.now(UTC)
+            self.collect_timeframe(timeframe, now=current)
+            if timeframe == "H1":
+                self._verified_h1_open = expected_open(current, "H1")
+            if timeframe == "M15":
+                current = datetime.now(UTC)
+                self._refresh_performance(current)
+                self._run_secondary_jobs(current)
             return
         current = datetime.now(UTC)
         self._analysis_boundary = current.replace(
@@ -197,18 +212,37 @@ class MarketDataProcess:
         self._pending_candles.clear()
         self._candle_retry_at = current + timedelta(seconds=20)
         try:
+            if self._verified_h1_open != expected_open(current, "H1"):
+                self.collect_timeframe("H1", now=current)
+                self._verified_h1_open = expected_open(current, "H1")
             self.collect_timeframe(timeframe, now=current)
         except MarketDataError:
             for symbol in self._mapper.all_mappings():
                 self._pending_candles[symbol] = {"M15", "H1"}
             raise
-        self.evaluate_signals(now=current)
+        self._refresh_performance(current)
+        self._evaluate_pending_boundary(datetime.now(UTC))
+        if not self._pending_candles:
+            self._run_secondary_jobs(current)
+
+    def _evaluate_pending_boundary(
+        self, now: datetime, symbols: set[str] | None = None
+    ) -> None:
+        try:
+            self.evaluate_signals(now=now, symbols=symbols)
+        except Exception:
+            logger.exception("signal evaluation unavailable; retry within boundary SLA")
+            for symbol in symbols or set(self._mapper.all_mappings()):
+                self._pending_candles[symbol] = {"H1", "M15"}
 
     def _retry_candle_collection(self, now: datetime) -> None:
+        started = monotonic()
         boundary = self._analysis_boundary
         if boundary is None or not self._pending_candles:
             return
-        if now >= boundary + timedelta(minutes=3):
+        if now >= boundary + timedelta(
+            seconds=get_settings().market_data_decision_window_seconds
+        ):
             logger.warning("Candle retry window closed for %s", boundary)
             self._pending_candles.clear()
             return
@@ -221,9 +255,19 @@ class MarketDataProcess:
                 continue
             try:
                 self.collect_timeframe(timeframe, now=now)
+                if timeframe == "H1":
+                    self._verified_h1_open = expected_open(now, "H1")
             except MarketDataError:
                 logger.warning("Retry could not collect %s", timeframe)
-        self.evaluate_signals(now=now, symbols=set(self._pending_candles))
+                # Never fall back to a stored snapshot after a failed re-read.
+                return
+        self._refresh_performance(now)
+        evaluation_time = now + timedelta(seconds=monotonic() - started)
+        self._evaluate_pending_boundary(
+            evaluation_time, symbols=set(self._pending_candles)
+        )
+        if not self._pending_candles:
+            self._run_secondary_jobs(now)
 
     def evaluate_signals(
         self, *, now: datetime | None = None, symbols: set[str] | None = None
@@ -232,9 +276,21 @@ class MarketDataProcess:
         if self._signal_worker is None:
             return []
         current = now or datetime.now(UTC).replace(microsecond=0)
+        started = monotonic()
+        current_settings = get_settings()
+        boundary = expected_open(current, "M15") + timedelta(minutes=15)
+        deadline = boundary + timedelta(
+            seconds=current_settings.market_data_decision_window_seconds
+        )
+        if current >= deadline:
+            logger.warning("decision window expired for %s", boundary)
+            return []
         results: list[WorkerEvaluationResult] = []
 
         with session_scope(self._database_url) as session:
+            if not lock_risk_reservations(session):
+                logger.warning("signal budget already reserved by another worker")
+                return []
             strategy_repo = StrategyRepository(session)
             # Prioritize MULTI_STRATEGY so all 3 core strategies run simultaneously
             multi_strat = strategy_repo.get_version(
@@ -264,7 +320,11 @@ class MarketDataProcess:
 
                 m15_df = repo.get_candles_dataframe(symbol_record.id, "M15", limit=250)
                 h1_df = repo.get_candles_dataframe(symbol_record.id, "H1", limit=250)
-                boundary = self._analysis_boundary
+                if (
+                    self._analysis_boundary is not None
+                    and self._analysis_boundary != boundary
+                ):
+                    continue
                 if boundary is not None:
                     h1_boundary = boundary.replace(minute=0)
                     expected = {
@@ -282,7 +342,6 @@ class MarketDataProcess:
                             "Waiting for %s candles: %s", canonical_symbol, missing
                         )
                         continue
-                    self._pending_candles.pop(canonical_symbol, None)
                 if len(m15_df) < 200 or len(h1_df) < 200:
                     logger.warning(
                         "skipping signal evaluation for %s: "
@@ -294,7 +353,54 @@ class MarketDataProcess:
                     continue
 
                 try:
+                    validate_decision_frames(canonical_symbol, h1_df, m15_df, current)
+                except MarketDataError as exc:
+                    logger.warning(
+                        "market data rejected for %s: %s", canonical_symbol, exc
+                    )
+                    self._pending_candles[canonical_symbol] = {"H1", "M15"}
+                    continue
+                h1_ema200_history = None
+                m15_ema200_history = None
+                if canonical_symbol == "XAUUSD":
+                    try:
+                        warm_h1 = repo.get_candles_dataframe(
+                            symbol_record.id, "H1", limit=EMA200_WARMUP_BARS
+                        )
+                        warm_m15 = repo.get_candles_dataframe(
+                            symbol_record.id, "M15", limit=EMA200_WARMUP_BARS
+                        )
+                        validate_ema200_history(
+                            canonical_symbol,
+                            warm_h1,
+                            warm_m15,
+                            current,
+                            current_settings.market_data_ema200_qualified_since_utc,
+                        )
+                        # Reject concurrent changes; preserve 250-bar strategy frames.
+                        if not warm_h1.tail(250).equals(h1_df) or not warm_m15.tail(
+                            250
+                        ).equals(m15_df):
+                            raise MarketDataError(
+                                "EMA200 and decision snapshots differ"
+                            )
+                        h1_ema200_history = warm_h1["close"]
+                        m15_ema200_history = warm_m15["close"]
+                    except MarketDataError as exc:
+                        logger.warning(
+                            "EMA200 decision blocked for %s: %s", canonical_symbol, exc
+                        )
+                        self._pending_candles.pop(canonical_symbol, None)
+                        continue
+                self._pending_candles.pop(canonical_symbol, None)
+
+                try:
                     tick = self._gateway.get_tick(broker_symbol)
+                    DataValidator(
+                        current_settings.market_data_max_tick_age_seconds
+                    ).validate_tick(
+                        tick, now=current + timedelta(seconds=monotonic() - started)
+                    )
                     spec = self._gateway.get_symbol_specification(broker_symbol)
                     acct = self._gateway.get_account_snapshot()
                 except Exception as exc:
@@ -367,9 +473,10 @@ class MarketDataProcess:
                             if self._calendar_sync.has_fresh_data(current)
                             else timedelta(minutes=5)
                         )
-                        if self._last_calendar_sync is None or (
-                            current - self._last_calendar_sync
-                        ) >= sync_interval:
+                        if (
+                            self._last_calendar_sync is None
+                            or (current - self._last_calendar_sync) >= sync_interval
+                        ):
                             self._calendar_sync.sync(session, now=current)
                             self._last_calendar_sync = current
 
@@ -399,32 +506,112 @@ class MarketDataProcess:
                     except Exception as err:
                         logger.warning("Error evaluating dynamic news risk: %s", err)
 
-                current_settings = get_settings()
-                tick_ts = (
-                    tick.timestamp.astimezone(UTC)
-                    if tick.timestamp.tzinfo
-                    else tick.timestamp.replace(tzinfo=UTC)
-                )
-                latest_candle_ts = m15_df.index[-1].to_pydatetime()
-                if latest_candle_ts.tzinfo is None:
-                    latest_candle_ts = latest_candle_ts.replace(tzinfo=UTC)
-                prices_are_stale = (
-                    abs((current - tick_ts).total_seconds())
-                    > current_settings.market_data_max_tick_age_seconds
-                    or (current - latest_candle_ts).total_seconds() > 35 * 60
-                )
+                decision_time = current + timedelta(seconds=monotonic() - started)
+                try:
+                    if decision_time >= deadline:
+                        raise MarketDataError("decision SLA exceeded")
+                    DataValidator(
+                        current_settings.market_data_max_tick_age_seconds
+                    ).validate_tick(tick, now=decision_time)
+                except MarketDataError as exc:
+                    logger.warning(
+                        "market decision blocked for %s: %s", canonical_symbol, exc
+                    )
+                    continue
+                prices_are_stale = False
 
                 equity_dec = Decimal(str(acct.equity))
                 balance_dec = Decimal(str(acct.balance))
+                account_reference = None
+                if (
+                    acct.account_key
+                    and acct.open_positions == 0
+                    and acct.pending_orders == 0
+                ):
+                    try:
+                        account_reference = self._gateway.get_flat_demo_day_reference(
+                            acct.account_key
+                        )
+                    except (
+                        MarketDataError,
+                        AttributeError,
+                        ValueError,
+                        ArithmeticError,
+                    ):
+                        logger.warning(
+                            "flat demo account reference could not be qualified"
+                        )
+                decision_clock = current + timedelta(seconds=monotonic() - started)
                 portfolio = compute_portfolio_risk_snapshot(
                     session,
                     account_equity=equity_dec,
                     account_balance=balance_dec,
                     broker_open_positions=acct.open_positions,
-                    risk_per_trade=Decimal("0.005"),
-                    max_daily_drawdown=Decimal("0.02"),
-                    now=current,
+                    risk_per_trade=current_settings.risk_per_trade,
+                    max_daily_drawdown=current_settings.max_daily_drawdown,
+                    max_consecutive_losses=current_settings.max_consecutive_losses,
+                    cooldown_duration_minutes=current_settings.risk_cooldown_minutes,
+                    account_key=acct.account_key,
+                    currency=acct.currency,
+                    pending_orders=acct.pending_orders,
+                    require_qualified_account=True,
+                    broker_reference=account_reference,
+                    now=decision_clock,
                 )
+                risk_reasons = list(portfolio.reasons)
+                if acct.currency != "USD":
+                    risk_reasons.append(
+                        "commission assumption not qualified in account currency"
+                    )
+                decision_clock = current + timedelta(seconds=monotonic() - started)
+                for observed in (acct.captured_at, spec.captured_at):
+                    if (
+                        observed is None
+                        or observed.tzinfo is None
+                        or not -2 <= (decision_clock - observed).total_seconds() <= 120
+                    ):
+                        risk_reasons.append(
+                            "account or broker specification snapshot stale/unqualified"
+                        )
+                        break
+
+                def broker_estimate(
+                    direction: str,
+                    volume: Decimal,
+                    entry: Decimal,
+                    stop: Decimal,
+                    *,
+                    symbol: str = broker_symbol,
+                    account: str | None = acct.account_key,
+                ) -> tuple[Decimal, Decimal]:
+                    if account is None:
+                        raise MarketDataError("account identity unavailable")
+                    return self._gateway.estimate_position_risk(
+                        symbol, account, direction, volume, entry, stop
+                    )
+
+                latest_sent = None
+                if self._calendar_sync is not None:
+                    try:
+                        latest_sent = EconomicEventRepository(
+                            session
+                        ).get_latest_sentiment()
+                    except Exception:
+                        latest_sent = None
+                news_ctx: dict[str, Any] = {
+                    "status": eval_news_status,
+                    "risk_score": (
+                        news_risk_info.risk_score if news_risk_info else None
+                    ),
+                    "is_blackout": (
+                        news_risk_info.is_blackout if news_risk_info else None
+                    ),
+                    "reasons": (list(news_risk_info.reasons) if news_risk_info else []),
+                    "sentiment_bias": (
+                        latest_sent.current_bias if latest_sent else None
+                    ),
+                    "sentiment_score": (latest_sent.net_score if latest_sent else None),
+                }
 
                 request = WorkerEvaluationRequest(
                     symbol=canonical_symbol,
@@ -435,32 +622,59 @@ class MarketDataProcess:
                     m15=m15_df,
                     bid=d_bid,
                     ask=d_ask,
-                    max_spread=spec.tick_size * current_settings.max_spread_ticks.get(
-                        canonical_symbol, Decimal("30")
+                    max_spread=spec.tick_size
+                    * current_settings.max_spread_ticks.get(
+                        canonical_symbol, Decimal("60")
                     ),
-                    min_risk_reward=Decimal("2.0"),
+                    min_risk_reward=current_settings.min_risk_reward,
                     news_status=eval_news_status,
                     account_equity=equity_dec,
-                    risk_per_trade=Decimal("0.005"),
-                    max_risk_per_trade=Decimal("0.01"),
+                    risk_per_trade=current_settings.risk_per_trade,
+                    max_risk_per_trade=current_settings.max_risk_per_trade,
                     simultaneous_trades=portfolio.simultaneous_trades,
-                    max_simultaneous_trades=2,
+                    max_simultaneous_trades=current_settings.max_simultaneous_trades,
                     daily_drawdown=portfolio.daily_drawdown,
-                    max_daily_drawdown=Decimal("0.02"),
+                    max_daily_drawdown=current_settings.max_daily_drawdown,
                     symbol_specification=spec,
                     prices_are_stale=prices_are_stale,
                     idempotency_key=candle_idempotency_key,
                     generated_at=current,
-                    expires_at=current + timedelta(minutes=45),
+                    expires_at=current
+                    + timedelta(minutes=current_settings.signal_expiry_minutes),
                     daily_risk_allocated=portfolio.daily_risk_allocated,
                     consecutive_losses=portfolio.consecutive_losses,
                     cooldown_active=portfolio.cooldown_active,
+                    rr_basis=current_settings.risk_rr_basis,
+                    account_currency=acct.currency,
+                    currency_digits=acct.currency_digits,
+                    margin_free=acct.margin_free,
+                    broker_estimate=broker_estimate,
+                    require_broker_checks=True,
+                    portfolio_reasons=tuple(risk_reasons),
+                    max_daily_risk_budget=current_settings.max_daily_risk_budget,
+                    max_consecutive_losses=current_settings.max_consecutive_losses,
                     commission_per_lot=current_settings.risk_commission_per_lot,
+                    risk_account_key=acct.account_key,
+                    portfolio_basis=portfolio.basis,
                     slippage=current_settings.risk_slippage_points,
                     include_spread_in_sizing=True,
+                    news_context=news_ctx,
+                    h1_ema200_history=h1_ema200_history,
+                    m15_ema200_history=m15_ema200_history,
                 )
                 try:
+                    eval_started = monotonic()
+                    decision_time = current + timedelta(seconds=eval_started - started)
+                    if decision_time >= deadline:
+                        raise MarketDataError("decision SLA exceeded before worker")
+                    DataValidator(
+                        current_settings.market_data_max_tick_age_seconds
+                    ).validate_tick(tick, now=decision_time)
                     res = self._signal_worker.process(request, session)
+                    if self._metrics is not None:
+                        self._metrics.job_duration_seconds.labels(
+                            job="signal_evaluation"
+                        ).observe(monotonic() - eval_started)
                     logger.info(
                         "signal evaluation for %s: status=%s reason=%s",
                         canonical_symbol,
@@ -470,37 +684,43 @@ class MarketDataProcess:
                     if res.signal is not None and self._calendar_sync is not None:
                         try:
                             event_repo = EconomicEventRepository(session)
-                            latest_sent = event_repo.get_latest_sentiment()
                             conf_score = (
                                 res.deterministic_result.strategy.confidence_score
                                 if res.deterministic_result
                                 else 75
                             )
+                            bias = (
+                                latest_sent.current_bias.upper()
+                                if latest_sent and latest_sent.current_bias
+                                else ""
+                            )
+                            if not bias or "NEUTRAL" in bias:
+                                alignment_status = "NEUTRAL_NEWS"
+                            elif (
+                                res.signal.direction == "BUY" and "BULLISH" in bias
+                            ) or (res.signal.direction == "SELL" and "BEARISH" in bias):
+                                alignment_status = "ALIGNED"
+                            else:
+                                alignment_status = "DIVERGENT"
+
+                            if eval_news_status in {"BLACKOUT", "BLOCKED"}:
+                                decision_override = "BLOCKED_BY_NEWS"
+                            elif eval_news_status == "UNAVAILABLE":
+                                decision_override = "NEWS_UNAVAILABLE"
+                            else:
+                                decision_override = "PASSED"
+
                             event_repo.record_signal_correlation(
                                 signal_id=res.signal.id,
-                                technical_score=conf_score or 75,
+                                technical_score=conf_score or 0,
                                 fundamental_score=latest_sent.net_score
                                 if latest_sent
                                 else 0,
                                 news_risk_score=news_risk_info.risk_score
                                 if news_risk_info
                                 else 0,
-                                alignment_status=(
-                                    "ALIGNED"
-                                    if latest_sent
-                                    and (
-                                        (
-                                            res.signal.direction == "BUY"
-                                            and "BULLISH" in latest_sent.current_bias
-                                        )
-                                        or (
-                                            res.signal.direction == "SELL"
-                                            and "BEARISH" in latest_sent.current_bias
-                                        )
-                                    )
-                                    else "NEUTRAL_NEWS"
-                                ),
-                                decision_override="PASSED",
+                                alignment_status=alignment_status,
+                                decision_override=decision_override,
                                 sentiment_id=latest_sent.id if latest_sent else None,
                                 notes=f"Evaluated with news status {eval_news_status}",
                             )
@@ -519,6 +739,7 @@ class MarketDataProcess:
         """Collect every configured symbol in isolated transactions."""
         interval = timeframe_interval(timeframe)
         current = now or datetime.now(UTC).replace(microsecond=0)
+        collection_started = monotonic()
         if current.tzinfo is None or current.utcoffset() != UTC.utcoffset(None):
             raise ValueError("now must be timezone-aware UTC")
         # Use a 2.5x calendar window to guarantee enough trading bars across weekends
@@ -553,33 +774,74 @@ class MarketDataProcess:
                         symbol.id,
                         now=current,
                     )
+                    if self._signal_worker is not None and (
+                        not result.candles
+                        or result.candles[-1].open_time
+                        != expected_open(current, timeframe)
+                    ):
+                        raise MarketDataError(
+                            f"broker {timeframe}: expected closed candle unavailable"
+                        )
                     collected += len(result.candles)
             except MarketDataError as exc:
+                if self._metrics is not None:
+                    self._metrics.mt5_collection_errors.labels(
+                        component=f"collect_{timeframe.lower()}"
+                    ).inc()
                 failures.append(f"{canonical_symbol}: {exc}")
                 continue
             except Exception as exc:
+                if self._metrics is not None:
+                    self._metrics.mt5_collection_errors.labels(
+                        component=f"collect_{timeframe.lower()}"
+                    ).inc()
                 logger.exception(
                     "unexpected error collecting %s/%s", canonical_symbol, timeframe
                 )
                 failures.append(f"{canonical_symbol}: unexpected error: {exc}")
                 continue
+        if self._metrics is not None:
+            self._metrics.job_duration_seconds.labels(
+                job=f"collect_{timeframe.lower()}"
+            ).observe(monotonic() - collection_started)
         if failures:
             raise MarketDataError(
                 f"{timeframe.upper()} collection failed: {'; '.join(failures)}"
             )
-        if timeframe.upper() == "M15":
+        return collected
+
+    def _refresh_performance(self, current: datetime) -> None:
+        """Preserve pre-decision risk inputs; measure the cost of the refresh."""
+        started = monotonic()
+        try:
             with session_scope(self._database_url) as session:
+                expire_due_signals(session, current)
                 simulated = evaluate_expired_signals(session, now=current)
                 if simulated:
                     logger.info("persisted %d simulated signal outcomes", simulated)
                 try:
-                    imported = sync_closed_mt5_trades(
-                        session, self._gateway, now=current
-                    )
+                    with session.begin_nested():
+                        imported = sync_closed_mt5_trades(
+                            session, self._gateway, now=current
+                        )
                     if imported:
                         logger.info("imported %d matched MT5 closed trades", imported)
                 except Exception:
                     logger.exception("MT5 performance synchronization failed")
+        except Exception:
+            logger.exception("pre-decision performance refresh failed")
+        finally:
+            duration = monotonic() - started
+            logger.info("pre-decision performance refresh duration=%.3fs", duration)
+            if self._metrics is not None:
+                self._metrics.job_duration_seconds.labels(
+                    job="pre_decision_performance_refresh"
+                ).observe(duration)
+
+    def _run_secondary_jobs(self, current: datetime) -> None:
+        """Run notifications/reports after the primary decision attempt."""
+        try:
+            with session_scope(self._database_url) as session:
                 if self._lifecycle_notifier is not None:
                     try:
                         sent_lifecycle = self._lifecycle_notifier.process_pending(
@@ -605,7 +867,8 @@ class MarketDataProcess:
                             )
                     except Exception:
                         logger.exception("scheduled Telegram report dispatch failed")
-        return collected
+        except Exception:
+            logger.exception("secondary market-data jobs failed")
 
     def run_forever(self, stop_event: Event) -> None:
         """Run scheduled jobs until the supervisor requests shutdown."""
@@ -621,6 +884,7 @@ class MarketDataProcess:
 def build_process(settings: Settings | None = None) -> MarketDataProcess:
     """Build the production process from validated application settings."""
     current = settings or get_settings()
+    metrics = TradingMetrics()
 
     strategy_engine = StrategyEngine(
         StrategyRegistry(
@@ -629,7 +893,11 @@ def build_process(settings: Settings | None = None) -> MarketDataProcess:
                 EMAPullbackStrategy.name: EMAPullbackStrategy(),
                 BreakoutRetestStrategy.name: BreakoutRetestStrategy(),
                 LiquiditySweepMSSStrategy.name: LiquiditySweepMSSStrategy(),
-                MultiStrategyEngine.name: MultiStrategyEngine(),
+                MultiStrategyEngine.name: MultiStrategyEngine(
+                    enabled_strategies=current.get_enabled_strategies(),
+                    min_sl_atr_multiple=current.strategy_min_sl_atr_multiple,
+                    min_h1_adx=current.strategy_min_h1_adx,
+                ),
             }
         )
     )
@@ -691,6 +959,7 @@ def build_process(settings: Settings | None = None) -> MarketDataProcess:
             retry_delay_seconds=current.ai_retry_delay_seconds,
             audit_service=AIAuditService(),
             fallback_manager=fallback_manager,
+            metrics=metrics,
         )
 
     notification_service: SignalNotificationService | None = None
@@ -732,19 +1001,27 @@ def build_process(settings: Settings | None = None) -> MarketDataProcess:
         ),
         notification_service=notification_service,
         telegram_chat_ids=chat_ids,
+        ai_shadow_mode=current.ai_shadow_mode,
+        breakeven_mode=current.tp_breakeven_mode,
+        metrics=metrics,
     )
 
     calendar_sync = CalendarSyncManager()
 
     return MarketDataProcess(
-        MetaTrader5Connector(current.mt5_path),
+        MetaTrader5Connector(
+            current.mt5_path,
+            broker_utc_offset_hours=current.mt5_broker_utc_offset_hours,
+            require_known_offset=True,
+            deal_clock=configured_deal_clock(current),
+        ),
         current.get_mt5_symbol_mappings(),
         current.require_database_url(),
         lookback_candles=current.market_data_lookback_candles,
         poll_seconds=current.market_data_scheduler_poll_seconds,
         news_status=current.news_status,
         alerts=AlertService(LoggingAlertSink()),
-        metrics=TradingMetrics(),
+        metrics=metrics,
         signal_worker=signal_worker,
         calendar_sync=calendar_sync,
         lifecycle_notifier=lifecycle_notifier,

@@ -1,8 +1,9 @@
 """Application configuration and environment validation."""
 
+from datetime import datetime
 from decimal import Decimal
 from functools import lru_cache
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -27,17 +28,49 @@ class Settings(BaseSettings):
 
     database_url: str | None = None
     mt5_path: str | None = None
+    mt5_broker_utc_offset_hours: Annotated[int | None, Field(ge=-12, le=14)] = None
+    mt5_deal_clock_account_key: str | None = None
+    mt5_deal_clock_offset_hours: Annotated[int | None, Field(ge=-12, le=14)] = None
+    mt5_deal_clock_valid_from: datetime | None = None
+    mt5_deal_clock_valid_until: datetime | None = None
+    mt5_deal_clock_proof: str | None = None
     mt5_symbol_mappings: str = "XAUUSD=XAUUSD"
     max_spread_ticks: dict[str, Annotated[Decimal, Field(gt=0)]] = {
-        "XAUUSD": Decimal("300"),
+        "XAUUSD": Decimal("60"),
     }
     activation_tolerance_ticks: dict[str, Annotated[Decimal, Field(ge=0)]] = {
         "XAUUSD": Decimal("500"),
     }
+    risk_per_trade: Annotated[Decimal, Field(gt=0, le=Decimal("0.05"))] = Decimal(
+        "0.005"
+    )
+    max_risk_per_trade: Annotated[Decimal, Field(gt=0, le=Decimal("0.10"))] = Decimal(
+        "0.01"
+    )
+    min_risk_reward: Annotated[Decimal, Field(gt=0, le=Decimal("10"))] = Decimal("2.0")
+    risk_rr_basis: Literal["NET_WEIGHTED"] = "NET_WEIGHTED"
+    max_daily_risk_budget: Annotated[Decimal, Field(gt=0, le=1)] = Decimal("0.02")
+    max_consecutive_losses: Annotated[int, Field(gt=0)] = 3
+    risk_cooldown_minutes: Annotated[int, Field(gt=0)] = 30
+    max_simultaneous_trades: Annotated[int, Field(ge=1, le=10)] = 2
+    max_daily_drawdown: Annotated[Decimal, Field(gt=0, le=Decimal("0.20"))] = Decimal(
+        "0.02"
+    )
+    strategy_enabled_names: str = "EMA_PULLBACK,BREAKOUT_RETEST"
+    strategy_min_sl_atr_multiple: Annotated[Decimal, Field(ge=0, le=Decimal("10"))] = (
+        Decimal("1.2")
+    )
+    strategy_min_h1_adx: Annotated[float, Field(ge=0, le=100)] = 20.0
+    tp_breakeven_mode: str = "TP2"
+    signal_expiry_minutes: Annotated[int, Field(ge=5, le=240)] = 45
     dashboard_admin_token: SecretStr | None = None
     market_data_lookback_candles: Annotated[int, Field(ge=2, le=5000)] = 200
+    # Explicit lower bound of the independently qualified XAUUSD UTC history.
+    # Unset until approved; never automatically promote the empirical replay lot.
+    market_data_ema200_qualified_since_utc: datetime | None = None
     market_data_scheduler_poll_seconds: Annotated[float, Field(gt=0, le=60)] = 1.0
     market_data_max_tick_age_seconds: Annotated[int, Field(ge=5, le=3600)] = 120
+    market_data_decision_window_seconds: Annotated[int, Field(ge=20, le=899)] = 180
     risk_commission_per_lot: Annotated[Decimal, Field(ge=0, le=500)] = Decimal("7.0")
     simulation_capital_usd: Annotated[Decimal, Field(gt=0)] = Decimal("100000")
     simulation_risk_fraction: Annotated[Decimal, Field(gt=0, le=1)] = Decimal("0.005")
@@ -85,6 +118,7 @@ class Settings(BaseSettings):
         ),
     )
     ai_deterministic_only: bool = False
+    ai_shadow_mode: bool = False
     ai_require_two_analyses: bool = Field(
         default=True,
         validation_alias=AliasChoices(
@@ -252,6 +286,16 @@ class Settings(BaseSettings):
             raise ValueError(f"log_level must be one of {sorted(valid_levels)}")
         return normalized
 
+    @field_validator("tp_breakeven_mode")
+    @classmethod
+    def validate_tp_breakeven_mode(cls, value: str) -> str:
+        """Accept only explicit breakeven trigger modes."""
+        normalized = value.strip().upper()
+        valid_modes = {"TP1", "TP2", "NONE"}
+        if normalized not in valid_modes:
+            raise ValueError(f"tp_breakeven_mode must be one of {sorted(valid_modes)}")
+        return normalized
+
     @field_validator("news_status")
     @classmethod
     def validate_news_status(cls, value: str) -> str:
@@ -280,6 +324,17 @@ class Settings(BaseSettings):
         if not self.database_url:
             raise ValueError("BOT_DATABASE_URL is required for database operations")
         return self.database_url
+
+    def get_enabled_strategies(self) -> frozenset[str]:
+        """Parse the comma-separated list of enabled sub-strategies."""
+        names = frozenset(
+            item.strip().upper()
+            for item in self.strategy_enabled_names.split(",")
+            if item.strip()
+        )
+        if not names:
+            raise ValueError("BOT_STRATEGY_ENABLED_NAMES must not be empty")
+        return names
 
     def get_mt5_symbol_mappings(self) -> dict[str, str]:
         """Parse explicit canonical-to-broker MT5 symbol mappings."""

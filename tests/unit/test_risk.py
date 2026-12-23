@@ -12,7 +12,7 @@ def _spec() -> SymbolSpecification:
         symbol="XAUUSDm",
         point=Decimal("0.01"),
         tick_size=Decimal("0.1"),
-        tick_value=Decimal("1"),
+        tick_value=Decimal("10"),
         contract_size=Decimal("100"),
         volume_min=Decimal("0.01"),
         volume_max=Decimal("100"),
@@ -24,6 +24,7 @@ def _spec() -> SymbolSpecification:
 def _context(**overrides: object) -> RiskContext:
     values: dict[str, object] = {
         "direction": "BUY",
+        "rr_basis": "FINAL_TARGET",
         "entry_price": Decimal("2000"),
         "stop_loss": Decimal("1990"),
         "take_profit": Decimal("2020"),

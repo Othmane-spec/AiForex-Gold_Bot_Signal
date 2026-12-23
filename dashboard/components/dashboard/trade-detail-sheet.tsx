@@ -33,6 +33,10 @@ export function TradeDetailSheet({
   onClose,
 }: TradeDetailSheetProps) {
   if (!trade) return null;
+  const allocation = (index: number) => {
+    const value = trade.partial_tp_allocations?.[index];
+    return value == null ? "" : ` (${Number(value) * 100}%)`;
+  };
 
   const isBuy = trade.direction.toUpperCase() === "BUY";
   const outcomeVariant =
@@ -103,10 +107,21 @@ export function TradeDetailSheet({
             <div>
               <span className="text-muted-foreground">Source:</span>
               <p className="font-semibold text-muted-foreground mt-0.5">
-                {trade.source}
+                {trade.source}{trade.simulation_version ? ` · ${trade.simulation_version}` : ""}
               </p>
             </div>
           </div>
+
+          {trade.source === "ACTUAL" && (
+            <div className="rounded-lg border border-border/70 bg-secondary/20 p-3 space-y-1">
+              <p className="font-semibold">Rapprochement MT5 : {trade.reconciliation_status ?? "UNMATCHED"}</p>
+              {trade.reconciliation_status === "MATCHED" ? (
+                <p className="text-muted-foreground">{trade.broker_deal_count} deals vérifiés. PnL net : {trade.broker_net_pnl ?? "—"} {trade.pnl_currency}. R calculé sur le risque initial déclaré.</p>
+              ) : (
+                <p className="text-muted-foreground">Exécution non prouvée. Aucun résultat broker confirmé.{trade.legacy_status ? ` Statut historique conservé : ${trade.legacy_status}.` : ""}</p>
+              )}
+            </div>
+          )}
 
           {/* Pricing Levels */}
           <div className="rounded-lg border border-border/70 bg-secondary/20 p-3 space-y-2">
@@ -138,7 +153,7 @@ export function TradeDetailSheet({
               {/* TP1 */}
               <div className="flex items-center justify-between border-b border-border/40 pb-1.5">
                 <div>
-                  <span className="font-semibold text-emerald-400">TP1 (40%):</span>
+                  <span className="font-semibold text-emerald-400">TP1{allocation(0)}:</span>
                   <span className="font-mono ml-2 text-foreground">
                     {trade.take_profit_1 ? Number(trade.take_profit_1).toFixed(2) : "—"}
                   </span>
@@ -154,9 +169,9 @@ export function TradeDetailSheet({
               </div>
 
               {/* TP2 */}
-              <div className="flex items-center justify-between border-b border-border/40 pb-1.5">
+              {trade.take_profit_2 != null && <div className="flex items-center justify-between border-b border-border/40 pb-1.5">
                 <div>
-                  <span className="font-semibold text-sky-400">TP2 (35%):</span>
+                  <span className="font-semibold text-sky-400">TP2{allocation(1)}:</span>
                   <span className="font-mono ml-2 text-foreground">
                     {trade.take_profit_2 ? Number(trade.take_profit_2).toFixed(2) : "—"}
                   </span>
@@ -169,12 +184,12 @@ export function TradeDetailSheet({
                   )}
                   TP2 {trade.tp2_hit}
                 </Badge>
-              </div>
+              </div>}
 
               {/* TP3 */}
-              <div className="flex items-center justify-between border-b border-border/40 pb-1.5">
+              {trade.take_profit_3 != null && <div className="flex items-center justify-between border-b border-border/40 pb-1.5">
                 <div>
-                  <span className="font-semibold text-indigo-400">TP3 (25%):</span>
+                  <span className="font-semibold text-indigo-400">TP3{allocation(2)}:</span>
                   <span className="font-mono ml-2 text-foreground">
                     {trade.take_profit_3 ? Number(trade.take_profit_3).toFixed(2) : "—"}
                   </span>
@@ -187,7 +202,10 @@ export function TradeDetailSheet({
                   )}
                   TP3 {trade.tp3_hit}
                 </Badge>
-              </div>
+              </div>}
+              {trade.tp3_hit === "UNPLANNED" && (
+                <p className="text-amber-500">Ancienne sortie TP3 sans objectif prévu.</p>
+              )}
 
               {/* SL Hit */}
               <div className="flex items-center justify-between pt-0.5">
@@ -217,7 +235,7 @@ export function TradeDetailSheet({
                     Number(trade.realized_pnl) >= 0 ? "text-emerald-400" : "text-rose-400"
                   }`}
                 >
-                  {formatCurrency(trade.realized_pnl)}
+                  {trade.realized_pnl == null ? "Indéterminé" : formatCurrency(trade.realized_pnl)}
                 </p>
               </div>
               <div>
@@ -227,7 +245,7 @@ export function TradeDetailSheet({
                     Number(trade.realized_r) >= 0 ? "text-emerald-400" : "text-rose-400"
                   }`}
                 >
-                  {formatR(trade.realized_r)}
+                  {trade.realized_r == null ? "Indéterminé" : formatR(trade.realized_r)}
                 </p>
               </div>
             </div>

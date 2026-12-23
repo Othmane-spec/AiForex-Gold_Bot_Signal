@@ -19,4 +19,5 @@ dist/
 dashboard/node_modules/
 dashboard/.next/
 logs/
+data/replay/
 *.db

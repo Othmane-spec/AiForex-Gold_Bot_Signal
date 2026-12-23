@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.database.models.entities import MarketCandle, Symbol
+from app.market_data.errors import DataValidationError
 from app.market_data.types import Candle
 
 
@@ -18,7 +19,13 @@ class MarketDataRepository:
     def __init__(self, session: Session) -> None:
         self._session = session
 
-    def store_candles(self, candles: Iterable[Candle], symbol_id: UUID) -> int:
+    def store_candles(
+        self,
+        candles: Iterable[Candle],
+        symbol_id: UUID,
+        *,
+        verify_snapshot: bool = False,
+    ) -> int:
         """Add validated candles and return the number staged for commit."""
         candle_list = list(candles)
         if not candle_list:
@@ -41,11 +48,47 @@ class MarketDataRepository:
             )
         ).all()
 
-        existing = {(c.timeframe, _norm_utc(c.open_time)) for c in existing_candles}
+        existing = {(c.timeframe, _norm_utc(c.open_time)): c for c in existing_candles}
+        if verify_snapshot:
+            # A validated single-timeframe range must not contain extra stored bars.
+            if len(timeframes) != 1:
+                raise DataValidationError(
+                    "snapshot verification requires one timeframe"
+                )
+            incoming = {(c.timeframe, _norm_utc(c.open_time)) for c in candle_list}
+            extra = existing.keys() - incoming
+            if extra:
+                raise DataValidationError(
+                    f"stored candle absent from broker snapshot: {min(extra)}; "
+                    "historical reconciliation required"
+                )
         seen = set(existing)
         models = []
         for candle in candle_list:
             key = (candle.timeframe, _norm_utc(candle.open_time))
+            stored = existing.get(key)
+            if stored is not None and (
+                (
+                    stored.open,
+                    stored.high,
+                    stored.low,
+                    stored.close,
+                    stored.tick_volume,
+                    stored.is_complete,
+                )
+                != (
+                    candle.open,
+                    candle.high,
+                    candle.low,
+                    candle.close,
+                    candle.tick_volume,
+                    candle.is_complete,
+                )
+            ):
+                raise DataValidationError(
+                    f"stored candle differs from broker at {candle.symbol}/{key}; "
+                    "historical reconciliation required"
+                )
             if key not in seen:
                 seen.add(key)
                 models.append(
@@ -86,17 +129,8 @@ class MarketDataRepository:
                     for m in models
                 ]
             )
-            upsert_stmt = stmt.on_conflict_do_update(
+            upsert_stmt = stmt.on_conflict_do_nothing(
                 constraint="uq_market_candles_symbol_id",
-                set_={
-                    "open": stmt.excluded.open,
-                    "high": stmt.excluded.high,
-                    "low": stmt.excluded.low,
-                    "close": stmt.excluded.close,
-                    "tick_volume": stmt.excluded.tick_volume,
-                    "spread": stmt.excluded.spread,
-                    "is_complete": stmt.excluded.is_complete,
-                },
             )
             self._session.execute(upsert_stmt)
             return len(models)

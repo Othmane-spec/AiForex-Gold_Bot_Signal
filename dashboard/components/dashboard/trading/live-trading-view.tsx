@@ -248,10 +248,11 @@ export function LiveTradingView({
                       </p>
                     </div>
                     <div>
-                      <p className="text-xs text-muted-foreground">R:R</p>
+                      <p className="text-xs text-muted-foreground">RR dernier TP</p>
                       <p className="font-mono font-semibold">
                         1:{fmtPrice(sig.risk_reward)}
                       </p>
+                      {sig.weighted_net_rr != null && <p className="text-xs text-muted-foreground">RR net estimé 1:{Number(sig.weighted_net_rr).toFixed(3)}</p>}
                     </div>
                     <div>
                       <p className="text-xs text-muted-foreground">Since</p>

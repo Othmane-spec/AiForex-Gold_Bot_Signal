@@ -4,13 +4,13 @@ import logging
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from html import escape
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.database.models.entities import (
-    MarketCandle,
     NotificationDelivery,
     PerformanceTrade,
     Signal,
@@ -18,6 +18,7 @@ from app.database.models.entities import (
     TradeExit,
 )
 from app.monitoring.metrics import TradingMetrics
+from app.performance.broker_history import VERSION
 from app.telegram.delivery import (
     NotificationDeliveryManager,
     NotificationPreferenceRepository,
@@ -90,16 +91,24 @@ class TradeLifecycleNotifier:
             .join(Symbol, Symbol.id == Signal.symbol_id)
             .where(
                 Signal.status != "REJECTED",
-                Signal.generated_at >= lookback_cutoff,
+                or_(
+                    PerformanceTrade.source == "ACTUAL",
+                    Signal.generated_at >= lookback_cutoff,
+                ),
                 PerformanceTrade.status.in_(("OPEN", "CLOSED")),
                 new_signal_subq,  # ← ONLY signals published via our notification system
             )
             .order_by(Signal.generated_at.desc())
-            .limit(50)
         ).all()
 
         sent_count = 0
         for trade, signal, symbol in rows:
+            meta = trade.performance_metadata or {}
+            if trade.source == "ACTUAL" and (
+                meta.get("reconciliation_version") != VERSION
+                or meta.get("match_status") != "MATCHED"
+            ):
+                continue
             bid, ask, _ = self._quote(symbol, quotes, current_bid, current_ask)
             entry_price = trade.entry_price or (
                 signal.entry_max if signal.direction == "BUY" else signal.entry_min
@@ -129,11 +138,70 @@ class TradeLifecycleNotifier:
             if not chat_reply_ids:
                 continue
 
+            if trade.source == "ACTUAL":
+                # Use the verified deal ledger and separate deduplication keys.
+                # No TP or BE label is inferred from a price match.
+                messages = []
+                if trade.status == "OPEN":
+                    messages.append(
+                        (
+                            "open",
+                            "BROKER_POSITION_OPEN",
+                            f"Verified open {escape(symbol)} "
+                            f"{escape(signal.direction)} position.",
+                        )
+                    )
+                for deal in meta.get("deals", []):
+                    if deal["entry"] in {"OUT", "OUT_BY"}:
+                        ticket = str(deal["ticket"])
+                        messages.append(
+                            (
+                                f"deal:{ticket}",
+                                "BROKER_EXIT",
+                                f"Exit deal {escape(ticket)}, "
+                                f"volume {escape(str(deal['volume']))}, "
+                                f"price {escape(str(deal['price']))}, net deal amount "
+                                f"{escape(str(deal['net']))} "
+                                f"{escape(str(meta['currency']))}.",
+                            )
+                        )
+                if trade.status == "CLOSED":
+                    messages.append(
+                        (
+                            "closed",
+                            "BROKER_POSITION_CLOSED",
+                            "Position fully closed. Net broker PnL "
+                            f"{escape(str(trade.realized_pnl))} "
+                            f"{escape(str(meta['currency']))}. R on declared risk "
+                            f"{escape(str(trade.realized_r))}.",
+                        )
+                    )
+                for broker_event_key, event_type, content in messages:
+                    for chat_id, orig_msg_id in chat_reply_ids.items():
+                        res = self._delivery.deliver(
+                            session,
+                            NotificationTask(
+                                event_key=f"broker:{trade.id}:{broker_event_key}:{chat_id}",
+                                event_type=event_type,
+                                chat_id=chat_id,
+                                html_text="<b>ACTUAL — BROKER VERIFIED</b>\n" + content,
+                                buttons=(),
+                                signal_id=signal.id,
+                                include_logo=False,
+                                reply_to_message_id=orig_msg_id,
+                            ),
+                            pref=pref,
+                            now=current,
+                        )
+                        if res == "SENT":
+                            sent_count += 1
+                continue
+
+            prefix = "<b>SIMULATED — ESTIMATED, NOT BROKER EXECUTION</b>\n"
+
             # 1. TRADE IS NOW LIVE (only once per activation)
             if trade.opened_at is not None and trade.status == "OPEN":
-                live_price = (
-                    bid if signal.direction == "BUY" else ask
-                ) or entry_price
+                live_price = (bid if signal.direction == "BUY" else ask) or entry_price
                 floating_pips = calculate_pips(
                     signal.direction, entry_price, live_price, symbol=symbol
                 )
@@ -147,7 +215,7 @@ class TradeLifecycleNotifier:
                     activated_at=trade.opened_at,
                     duration_text=format_duration(trade.opened_at, current),
                 )
-                html_text = formatter.format_trade_live(live_event)
+                html_text = prefix + formatter.format_trade_live(live_event)
                 for chat_id, orig_msg_id in chat_reply_ids.items():
                     res = self._delivery.deliver(
                         session,
@@ -197,13 +265,7 @@ class TradeLifecycleNotifier:
                 realized_pips = calculate_pips(
                     signal.direction, entry_price, exit_row.price, symbol=symbol
                 )
-                pos_status = (
-                    "CLOSED"
-                    if trade.status == "CLOSED"
-                    else "POSITION ACTIVE (BE PROTECTED)"
-                    if "TP1" in seen_targets
-                    else "POSITION ACTIVE"
-                )
+                pos_status = "CLOSED" if trade.status == "CLOSED" else "POSITION ACTIVE"
                 progress_event = TradeProgressEvent(
                     signal_id=signal.id,
                     symbol=symbol,
@@ -215,7 +277,7 @@ class TradeLifecycleNotifier:
                     position_status=pos_status,
                     occurred_at=exit_row.occurred_at,
                 )
-                html_text = formatter.format_trade_progress(progress_event)
+                html_text = prefix + formatter.format_trade_progress(progress_event)
                 for chat_id, orig_msg_id in chat_reply_ids.items():
                     res = self._delivery.deliver(
                         session,
@@ -243,8 +305,11 @@ class TradeLifecycleNotifier:
                 last_exit = exits[-1] if exits else None
                 exit_price = last_exit.price if last_exit else entry_price
                 gross_pips = self._compute_weighted_pips(
-                    signal.direction, entry_price, exits,
-                    fallback_exit=exit_price, symbol=symbol,
+                    signal.direction,
+                    entry_price,
+                    exits,
+                    fallback_exit=exit_price,
+                    symbol=symbol,
                 )
                 # Net pips matches gross pips for simulated trades
                 net_pips = gross_pips
@@ -263,7 +328,7 @@ class TradeLifecycleNotifier:
                     outcome=trade.outcome,
                     closed_at=trade.closed_at,
                 )
-                html_text = formatter.format_trade_completed(completed_event)
+                html_text = prefix + formatter.format_trade_completed(completed_event)
                 for chat_id, orig_msg_id in chat_reply_ids.items():
                     res = self._delivery.deliver(
                         session,
@@ -308,9 +373,7 @@ class TradeLifecycleNotifier:
         ).all()
 
         for signal, symbol in active_signals:
-            bid, ask, tolerance = self._quote(
-                symbol, quotes, current_bid, current_ask
-            )
+            bid, ask, tolerance = self._quote(symbol, quotes, current_bid, current_ask)
             chat_reply_ids = {}
             for chat_id in self._chat_ids:
                 orig_msg_id = self._delivery.get_original_signal_message_id(
@@ -324,9 +387,7 @@ class TradeLifecycleNotifier:
             entry_price_val = (
                 signal.entry_max if signal.direction == "BUY" else signal.entry_min
             )
-            live_quote: Decimal | None = (
-                ask if signal.direction == "BUY" else bid
-            )
+            live_quote: Decimal | None = ask if signal.direction == "BUY" else bid
             activated_at: datetime | None = None
 
             if live_quote is not None:
@@ -351,56 +412,20 @@ class TradeLifecycleNotifier:
                         activated_at = current
 
             if activated_at is None:
-                gen_utc = (
-                    signal.generated_at.astimezone(UTC)
-                    if signal.generated_at.tzinfo
-                    else signal.generated_at.replace(tzinfo=UTC)
-                )
-                candle_window_start = gen_utc - timedelta(minutes=15)
-                candles = session.scalars(
-                    select(MarketCandle)
-                    .where(
-                        MarketCandle.symbol_id == signal.symbol_id,
-                        MarketCandle.timeframe == signal.timeframe,
-                        MarketCandle.open_time >= candle_window_start,
-                        MarketCandle.open_time <= signal.expires_at,
-                    )
-                    .order_by(MarketCandle.open_time.asc())
-                ).all()
-                for c in candles:
-                    if c.low <= entry_price_val <= c.high:
-                        activated_at = max(
-                            gen_utc,
-                            c.open_time.astimezone(UTC)
-                            if c.open_time.tzinfo
-                            else c.open_time.replace(tzinfo=UTC),
-                        )
-                        break
-
-            if activated_at is None:
                 continue
 
-            effective_price = live_quote if live_quote is not None else entry_price_val
-            floating_pips = calculate_pips(
-                signal.direction, entry_price_val, effective_price, symbol=symbol
+            html_text = (
+                "<b>PRICE OBSERVATION — NO EXECUTION CONFIRMED</b>\n"
+                f"{escape(symbol)} {escape(signal.direction)}: quote "
+                f"{escape(str(live_quote))} near planned entry "
+                f"{escape(str(entry_price_val))}."
             )
-            live_event = TradeLiveEvent(
-                signal_id=signal.id,
-                symbol=symbol,
-                direction=signal.direction,
-                entry_price=entry_price_val,
-                current_price=effective_price,
-                floating_pips=floating_pips,
-                activated_at=activated_at,
-                duration_text=format_duration(activated_at, current),
-            )
-            html_text = formatter.format_trade_live(live_event)
             for chat_id, orig_msg_id in chat_reply_ids.items():
                 res = self._delivery.deliver(
                     session,
                     NotificationTask(
-                        event_key=f"trade-live:{signal.id}:{chat_id}",
-                        event_type="TRADE_LIVE",
+                        event_key=f"price-observation:{signal.id}:{chat_id}",
+                        event_type="PRICE_OBSERVATION",
                         chat_id=chat_id,
                         html_text=html_text,
                         buttons=(),

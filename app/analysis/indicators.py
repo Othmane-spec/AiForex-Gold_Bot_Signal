@@ -7,6 +7,8 @@ import numpy as np
 import pandas as pd
 
 REQUIRED_COLUMNS: Final = frozenset({"open", "high", "low", "close"})
+EMA200_WARMUP_BARS: Final = 1250
+STRUCTURAL_WINDOW_BARS: Final = 250
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,7 +175,10 @@ def bollinger_bands(
 
 
 def calculate_indicators(
-    data: pd.DataFrame, config: IndicatorConfig | None = None
+    data: pd.DataFrame,
+    config: IndicatorConfig | None = None,
+    *,
+    ema200_history: pd.Series | None = None,
 ) -> pd.DataFrame:
     """Return all required indicators appended to a validated OHLC frame."""
     parameters = config or IndicatorConfig()
@@ -184,7 +189,25 @@ def calculate_indicators(
         result["close"], parameters.ema_pullback
     )
     result[f"ema_{parameters.ema_fast}"] = ema(result["close"], parameters.ema_fast)
-    result[f"ema_{parameters.ema_slow}"] = ema(result["close"], parameters.ema_slow)
+    if ema200_history is not None:
+        # The runner passes a validated, causal close series separately. Only
+        # EMA200 uses it; all structural and other indicator windows stay intact.
+        if parameters.ema_slow != 200 or len(ema200_history) != EMA200_WARMUP_BARS:
+            raise ValueError("EMA200 requires exactly 1250 warm-up observations")
+        if (
+            not isinstance(ema200_history.index, pd.DatetimeIndex)
+            or str(ema200_history.index.tz) != "UTC"
+            or not ema200_history.index.is_monotonic_increasing
+            or ema200_history.index.has_duplicates
+            or len(data) != STRUCTURAL_WINDOW_BARS
+            or not ema200_history.tail(len(data)).equals(data["close"])
+            or not np.isfinite(ema200_history.to_numpy(dtype=float)).all()
+            or (ema200_history <= 0).any()
+        ):
+            raise ValueError("EMA200 history does not match the causal decision window")
+        result["ema_200"] = ema(ema200_history, 200).loc[data.index]
+    else:
+        result[f"ema_{parameters.ema_slow}"] = ema(result["close"], parameters.ema_slow)
     result[f"rsi_{parameters.rsi_period}"] = rsi(result["close"], parameters.rsi_period)
     result = result.join(
         macd(

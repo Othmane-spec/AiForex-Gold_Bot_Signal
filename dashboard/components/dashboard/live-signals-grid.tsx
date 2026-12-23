@@ -118,11 +118,12 @@ export function LiveSignalsGrid({ signals, total }: LiveSignalsGridProps) {
                       </span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-muted-foreground">R/R Ratio</span>
+                      <span className="text-muted-foreground">RR dernier TP</span>
                       <span className="font-mono text-foreground">
                         1 : {Number(signal.risk_reward).toFixed(2)}
                       </span>
                     </div>
+                    {signal.weighted_net_rr != null && <div className="flex justify-between text-xs"><span className="text-muted-foreground">RR net estimé</span><span className="font-mono">1:{Number(signal.weighted_net_rr).toFixed(3)}</span></div>}
                     {signal.confidence !== null && signal.confidence !== undefined && (
                       <div className="flex justify-between">
                         <span className="text-muted-foreground">Confiance</span>

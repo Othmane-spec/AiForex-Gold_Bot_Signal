@@ -1,9 +1,11 @@
 """Database model and transaction tests."""
 
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
+import pytest
 from sqlalchemy import create_engine, inspect
 from sqlalchemy.orm import Session
 
@@ -20,6 +22,7 @@ from app.database.repositories import (
     SystemEventRepository,
 )
 from app.database.session import session_scope
+from app.market_data.errors import DataValidationError
 from app.market_data.repository import MarketDataRepository
 from app.market_data.types import Candle
 
@@ -98,6 +101,43 @@ def test_market_candle_repository_is_idempotent() -> None:
         assert repository.store_candles([candle], symbol.id) == 1
         session.flush()
         assert repository.store_candles([candle], symbol.id) == 0
+        with pytest.raises(DataValidationError, match="stored candle differs"):
+            repository.store_candles(
+                [replace(candle, close=Decimal("2006"))], symbol.id
+            )
+        assert repository.store_candles([candle], symbol.id) == 0
+
+
+def test_market_candle_snapshot_rejects_extra_stored_bar() -> None:
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        symbol = Symbol(
+            canonical_name="XAUUSD", broker_symbol="XAUUSD", instrument_type="metal"
+        )
+        session.add(symbol)
+        session.flush()
+        first = Candle(
+            "XAUUSD",
+            "M15",
+            datetime(2026, 12, 7, 20, 45, tzinfo=UTC),
+            Decimal(10),
+            Decimal(11),
+            Decimal(9),
+            Decimal(10),
+            3,
+            None,
+            True,
+        )
+        middle = replace(first, open_time=first.open_time + timedelta(minutes=15))
+        last = replace(
+            first, open_time=first.open_time + timedelta(hours=2, minutes=15)
+        )
+        repository = MarketDataRepository(session)
+        repository.store_candles([first, middle, last], symbol.id)
+        session.flush()
+        with pytest.raises(DataValidationError, match="absent from broker snapshot"):
+            repository.store_candles([first, last], symbol.id, verify_snapshot=True)
 
 
 def test_phase_two_repositories_persist_related_records() -> None:

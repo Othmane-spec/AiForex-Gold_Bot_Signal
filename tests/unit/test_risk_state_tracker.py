@@ -92,7 +92,11 @@ def test_compute_portfolio_risk_snapshot_from_db_trades() -> None:
                 closed_at=None
                 if status == "OPEN"
                 else now - timedelta(minutes=mins_ago),
-                performance_metadata={},
+                performance_metadata={
+                    "reconciliation_version": "broker-v3",
+                    "match_status": "MATCHED",
+                    "currency": "USD",
+                },
             )
             session.add(trade)
             session.add(

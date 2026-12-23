@@ -44,6 +44,8 @@ class MarketContext(BaseModel):
     current_ask: Decimal
     strategy_version: str
     deterministic_setup: dict[str, Any] | None = None
+    market_metrics: dict[str, Any] | None = None
+    news_context: dict[str, Any] | None = None
 
 
 class AIResponseSchema(BaseModel):

@@ -75,13 +75,15 @@ class LiquiditySweepMSSStrategy:
         # 4. Check Bullish FVG mitigation / entry zone retracement
         current_close = float(m15_ind["close"].iloc[-1])
         bullish_fvgs = [
-            fvg for fvg in analysis.fair_value_gaps if fvg.fvg_type == "BULLISH"
+            fvg
+            for fvg in analysis.fair_value_gaps
+            if fvg.fvg_type == "BULLISH" and not fvg.is_mitigated
         ]
         fvg_entry = False
         if bullish_fvgs:
-            # Check if current close or recent low is inside or near the FVG zone
+            # Check if current close is inside or immediately above the unmitigated FVG
             latest_fvg = bullish_fvgs[-1]
-            if latest_fvg.bottom <= current_close <= latest_fvg.top * 1.002:
+            if latest_fvg.bottom <= current_close <= latest_fvg.top + 0.3 * atr_14:
                 fvg_entry = True
 
         # If no FVG, require retracement into upper half of sweep range
@@ -177,12 +179,14 @@ class LiquiditySweepMSSStrategy:
         # 4. Check Bearish FVG / retracement entry
         current_close = float(m15_ind["close"].iloc[-1])
         bearish_fvgs = [
-            fvg for fvg in analysis.fair_value_gaps if fvg.fvg_type == "BEARISH"
+            fvg
+            for fvg in analysis.fair_value_gaps
+            if fvg.fvg_type == "BEARISH" and not fvg.is_mitigated
         ]
         fvg_entry = False
         if bearish_fvgs:
             latest_fvg = bearish_fvgs[-1]
-            if latest_fvg.bottom * 0.998 <= current_close <= latest_fvg.top:
+            if latest_fvg.bottom - 0.3 * atr_14 <= current_close <= latest_fvg.top:
                 fvg_entry = True
 
         if not fvg_entry and current_close > sweep.level_swept:

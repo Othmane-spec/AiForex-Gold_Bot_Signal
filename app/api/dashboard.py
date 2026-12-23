@@ -1,6 +1,7 @@
 """Authenticated, read-only dashboard API."""
 
 import time
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from secrets import compare_digest
@@ -9,7 +10,7 @@ from typing import Annotated, Any, cast
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -37,7 +38,9 @@ from app.learning.tp_optimizer import TakeProfitOptimizer
 from app.learning.tp_sl_backtester import TpSlBacktestEngine
 from app.logging_config import get_recent_logs
 from app.monitoring.health import OperationalStatusService
+from app.performance.broker_history import VERSION as RECONCILIATION_VERSION
 from app.performance.metrics import MetricTrade, calculate_metrics
+from app.performance.outcome_engine import VERSION as SIMULATION_VERSION
 from app.performance.simulation import simulation_pnl_usd
 from app.telegram.authorization import TelegramAuthorization
 from app.telegram.branding import TelegramBrandingService
@@ -68,6 +71,9 @@ class DashboardSignal(BaseModel):
     stop_loss: Decimal
     take_profit: Decimal
     risk_reward: Decimal
+    weighted_net_rr: Decimal | None = None
+    gross_weighted_r: Decimal | None = None
+    rr_basis: str | None = None
     confidence: Decimal | None
     risk_decision: str | None
     generated_at: datetime
@@ -109,6 +115,12 @@ class DashboardPerformance(BaseModel):
     partial_wins: int = 0
     open_trades: int = 0
     expired_signals: int = 0
+    pending_signals: int = 0
+    ambiguous_trades: int = 0
+    data_unavailable: int = 0
+    unmatched_trades: int = 0
+    simulation_version: str | None = None
+    simulation_versions: dict[str, int] = Field(default_factory=dict)
     cancelled_trades: int = 0
     source: str = "ALL"
     tp1_hit_rate: Decimal = Decimal("0")
@@ -127,6 +139,14 @@ class DashboardTrade(BaseModel):
     id: UUID
     signal_id: UUID
     source: str
+    simulation_version: str | None = None
+    pnl_source: str | None = None
+    partial_tp_allocations: list[str] | None = None
+    reconciliation_status: str | None = None
+    pnl_currency: str | None = None
+    legacy_status: str | None = None
+    broker_deal_count: int | None = None
+    broker_net_pnl: Decimal | None = None
     status: str
     outcome: str
     strategy: str | None
@@ -388,9 +408,27 @@ class DashboardSystemHealth(BaseModel):
     components: list[DashboardComponentHealth]
 
 
+def _verified_actual(trade: PerformanceTrade) -> bool:
+    meta = trade.performance_metadata or {}
+    return (
+        meta.get("reconciliation_version") == RECONCILIATION_VERSION
+        and meta.get("match_status") == "MATCHED"
+        and bool(meta.get("deals"))
+    )
+
+
 def _display_trade_pnl(trade: PerformanceTrade) -> Decimal | None:
     if trade.source == "SIMULATED":
+        if (trade.performance_metadata or {}).get(
+            "engine_version"
+        ) == SIMULATION_VERSION:
+            return trade.realized_pnl
         return simulation_pnl_usd(trade.realized_r)
+    if trade.source == "ACTUAL" and (
+        not _verified_actual(trade)
+        or (trade.performance_metadata or {}).get("currency") != "USD"
+    ):
+        return None
     return trade.realized_pnl
 
 
@@ -425,9 +463,13 @@ def _require_dashboard_admin(
     authorization: Annotated[str | None, Header()] = None,
 ) -> None:
     configured = get_settings().dashboard_admin_token
-    if configured is None or authorization is None or not compare_digest(
-        authorization.encode(),
-        f"Bearer {configured.get_secret_value().strip()}".encode(),
+    if (
+        configured is None
+        or authorization is None
+        or not compare_digest(
+            authorization.encode(),
+            f"Bearer {configured.get_secret_value().strip()}".encode(),
+        )
     ):
         raise HTTPException(status_code=403, detail="dashboard administrator required")
 
@@ -542,6 +584,15 @@ def list_signals(
                 stop_loss=signal.stop_loss,
                 take_profit=signal.take_profit,
                 risk_reward=signal.risk_reward,
+                weighted_net_rr=(
+                    (signal.performance_metadata or {}).get("risk_plan") or {}
+                ).get("net_weighted_rr"),
+                gross_weighted_r=(
+                    (signal.performance_metadata or {}).get("risk_plan") or {}
+                ).get("gross_weighted_r"),
+                rr_basis=(
+                    (signal.performance_metadata or {}).get("risk_plan") or {}
+                ).get("rr_basis"),
                 confidence=signal.confidence,
                 risk_decision=risk.decision if risk is not None else None,
                 generated_at=signal.generated_at,
@@ -573,9 +624,13 @@ def get_performance(
     session_name: Annotated[str | None, Query(alias="session")] = None,
     direction: Annotated[str | None, Query()] = None,
     outcome: Annotated[str | None, Query()] = None,
+    simulation_version: Annotated[str | None, Query()] = None,
 ) -> DashboardPerformance:
     """Return auditable performance aggregates with explicit filters."""
-    cache_key = f"perf:{days}:{source}:{strategy}:{session_name}:{direction}:{outcome}"
+    cache_key = (
+        f"perf:{days}:{source}:{strategy}:{session_name}:{direction}:{outcome}:"
+        f"{simulation_version}"
+    )
     cached = _dashboard_cache.get(cache_key)
     if cached is not None:
         return cast(DashboardPerformance, cached)
@@ -585,6 +640,13 @@ def get_performance(
         source = source.upper()
         if source not in {"ACTUAL", "SIMULATED", "ALL"}:
             raise HTTPException(status_code=400, detail="invalid performance source")
+        if simulation_version is not None and (
+            source != "SIMULATED"
+            or simulation_version not in {"legacy", SIMULATION_VERSION}
+        ):
+            raise HTTPException(
+                status_code=400, detail="invalid simulation version filter"
+            )
         cutoff = datetime.now(UTC) - timedelta(days=days)
 
         query = (
@@ -594,6 +656,13 @@ def get_performance(
         )
         if source != "ALL":
             query = query.where(PerformanceTrade.source == source)
+        version_expr = PerformanceTrade.performance_metadata[
+            "engine_version"
+        ].as_string()
+        if simulation_version == SIMULATION_VERSION:
+            query = query.where(version_expr == SIMULATION_VERSION)
+        elif simulation_version == "legacy":
+            query = query.where(version_expr.is_(None))
         if strategy:
             query = query.where(Signal.strategy_name == strategy)
         if session_name:
@@ -610,6 +679,7 @@ def get_performance(
             t
             for t in all_trades
             if t.status == "CLOSED"
+            and (t.source != "ACTUAL" or _verified_actual(t))
             and (
                 t.closed_at is None
                 or (
@@ -620,7 +690,11 @@ def get_performance(
                 >= cutoff
             )
         ]
-        open_trades = sum(1 for t in all_trades if t.status == "OPEN")
+        open_trades = sum(
+            1
+            for t in all_trades
+            if t.status == "OPEN" and (t.source != "ACTUAL" or _verified_actual(t))
+        )
         expired_signals = sum(1 for t in all_trades if t.status == "EXPIRED")
         total_closed = len(closed_trades)
 
@@ -651,7 +725,12 @@ def get_performance(
         )
 
         # TP hit rates across entered trades
-        entered_trades = [t for t in all_trades if t.status != "EXPIRED"]
+        entered_trades = [
+            t
+            for t in all_trades
+            if t.status in {"OPEN", "CLOSED"}
+            and (t.source != "ACTUAL" or _verified_actual(t))
+        ]
         total_entered = len(entered_trades)
         entered_ids = [t.id for t in entered_trades]
         exits_by_trade: dict[UUID, set[str]] = {}
@@ -668,8 +747,11 @@ def get_performance(
         tp2_count = sum(
             1 for tid in entered_ids if "TP2" in exits_by_trade.get(tid, set())
         )
+        planned_tp3 = {trade.id for trade, sig in rows if sig.take_profit_3 is not None}
         tp3_count = sum(
-            1 for tid in entered_ids if "TP3" in exits_by_trade.get(tid, set())
+            1
+            for tid in entered_ids
+            if tid in planned_tp3 and "TP3" in exits_by_trade.get(tid, set())
         )
         sl_count = sum(
             1 for tid in entered_ids if "SL" in exits_by_trade.get(tid, set())
@@ -777,6 +859,13 @@ def get_performance(
             Decimal("0"),
         ).quantize(Decimal("0.01"))
 
+        simulation_versions: dict[str, int] = {}
+        for trade in all_trades:
+            if trade.source == "SIMULATED":
+                version = (trade.performance_metadata or {}).get(
+                    "engine_version"
+                ) or "legacy"
+                simulation_versions[version] = simulation_versions.get(version, 0) + 1
         res = DashboardPerformance(
             days=days,
             total_closed=total_closed,
@@ -792,6 +881,14 @@ def get_performance(
             partial_wins=partial_wins,
             open_trades=open_trades,
             expired_signals=expired_signals,
+            pending_signals=sum(t.status == "PENDING" for t in all_trades),
+            ambiguous_trades=sum(t.status == "AMBIGUOUS" for t in all_trades),
+            data_unavailable=sum(t.status == "DATA_UNAVAILABLE" for t in all_trades),
+            unmatched_trades=sum(
+                t.source == "ACTUAL" and not _verified_actual(t) for t in all_trades
+            ),
+            simulation_version=simulation_version,
+            simulation_versions=simulation_versions,
             source=source,
             tp1_hit_rate=tp1_hit_rate,
             tp2_hit_rate=tp2_hit_rate,
@@ -821,11 +918,17 @@ def list_performance_trades(
     session_name: Annotated[str | None, Query(alias="session")] = None,
     direction: Annotated[str | None, Query()] = None,
     outcome: Annotated[str | None, Query()] = None,
+    simulation_version: Annotated[str | None, Query()] = None,
 ) -> list[DashboardTrade]:
     """Return filtered actual/simulated trades with explicit TP and SL tracking."""
     source = source.upper()
     if source not in {"ACTUAL", "SIMULATED", "ALL"}:
         raise HTTPException(status_code=400, detail="invalid performance source")
+    if simulation_version is not None and (
+        source != "SIMULATED"
+        or simulation_version not in {"legacy", SIMULATION_VERSION}
+    ):
+        raise HTTPException(status_code=400, detail="invalid simulation version filter")
     session = _dashboard_session()
     try:
         query = (
@@ -838,6 +941,13 @@ def list_performance_trades(
         )
         if source != "ALL":
             query = query.where(PerformanceTrade.source == source)
+        version_expr = PerformanceTrade.performance_metadata[
+            "engine_version"
+        ].as_string()
+        if simulation_version == SIMULATION_VERSION:
+            query = query.where(version_expr == SIMULATION_VERSION)
+        elif simulation_version == "legacy":
+            query = query.where(version_expr.is_(None))
         if strategy:
             query = query.where(Signal.strategy_name == strategy)
         if session_name:
@@ -859,33 +969,18 @@ def list_performance_trades(
 
         result: list[DashboardTrade] = []
         for trade, signal in trades_with_signals:
-            entry = trade.entry_price or (
-                signal.entry_max if signal.direction == "BUY" else signal.entry_min
+            entry = trade.entry_price
+            tp1, tp2, tp3 = (
+                signal.take_profit_1,
+                signal.take_profit_2,
+                signal.take_profit_3,
             )
-            risk = (
-                abs(entry - signal.stop_loss)
-                if entry and signal.stop_loss
-                else Decimal("0")
-            )
-            tp1 = (
-                signal.take_profit_1
-                or (entry + risk if signal.direction == "BUY" else entry - risk)
-                if risk > 0
-                else None
-            )
-            tp2 = (
-                signal.take_profit_2
-                or signal.take_profit
-                or (entry + 2 * risk if signal.direction == "BUY" else entry - 2 * risk)
-                if risk > 0
-                else None
-            )
-            tp3 = (
-                signal.take_profit_3
-                or (entry + 3 * risk if signal.direction == "BUY" else entry - 3 * risk)
-                if risk > 0
-                else None
-            )
+            if tp1 is None and tp2 is None and tp3 is None:
+                tp1 = signal.take_profit
+            trade_meta = trade.performance_metadata or {}
+            actual = trade.source == "ACTUAL"
+            verified = actual and _verified_actual(trade)
+            unmatched = actual and not verified
             trade_exits = exits_by_trade.get(trade.id, set())
 
             result.append(
@@ -893,24 +988,65 @@ def list_performance_trades(
                     id=trade.id,
                     signal_id=trade.signal_id,
                     source=trade.source,
-                    status=trade.status,
-                    outcome=trade.outcome,
+                    simulation_version=(trade_meta.get("engine_version") or "legacy")
+                    if trade.source == "SIMULATED"
+                    else None,
+                    pnl_source=trade_meta.get("pnl_source"),
+                    partial_tp_allocations=(
+                        (trade_meta.get("levels") or {}).get("partial_tp_allocations")
+                        if trade_meta.get("engine_version") == SIMULATION_VERSION
+                        and trade.status != "DATA_UNAVAILABLE"
+                        else None
+                    ),
+                    status="UNMATCHED" if unmatched else trade.status,
+                    outcome="UNMATCHED" if unmatched else trade.outcome,
+                    reconciliation_status=("MATCHED" if verified else "UNMATCHED")
+                    if actual
+                    else None,
+                    legacy_status=trade.status if unmatched else None,
+                    pnl_currency=trade_meta.get("currency") if verified else None,
+                    broker_deal_count=len(trade_meta.get("deals", []))
+                    if verified
+                    else None,
+                    broker_net_pnl=trade.realized_pnl if verified else None,
                     strategy=signal.strategy_name,
                     session=signal.trading_session,
                     direction=signal.direction,
-                    entry_price=entry,
+                    entry_price=None if unmatched else entry,
                     stop_loss=signal.stop_loss,
                     take_profit_1=tp1,
                     take_profit_2=tp2,
                     take_profit_3=tp3,
-                    tp1_hit="HIT" if "TP1" in trade_exits else "NOT HIT",
-                    tp2_hit="HIT" if "TP2" in trade_exits else "NOT HIT",
-                    tp3_hit="HIT" if "TP3" in trade_exits else "NOT HIT",
-                    sl_hit="HIT" if "SL" in trade_exits else "NOT HIT",
+                    tp1_hit="UNVERIFIED"
+                    if actual
+                    else "HIT"
+                    if "TP1" in trade_exits
+                    else "NOT HIT",
+                    tp2_hit="UNVERIFIED"
+                    if actual
+                    else "HIT"
+                    if "TP2" in trade_exits
+                    else "NOT HIT",
+                    tp3_hit=(
+                        "UNVERIFIED"
+                        if actual
+                        else "UNPLANNED"
+                        if tp3 is None and "TP3" in trade_exits
+                        else "NOT APPLICABLE"
+                        if tp3 is None
+                        else "HIT"
+                        if "TP3" in trade_exits
+                        else "NOT HIT"
+                    ),
+                    sl_hit="UNVERIFIED"
+                    if actual
+                    else "HIT"
+                    if "SL" in trade_exits
+                    else "NOT HIT",
                     realized_pnl=_display_trade_pnl(trade),
-                    realized_r=trade.realized_r,
-                    opened_at=trade.opened_at,
-                    closed_at=trade.closed_at,
+                    realized_r=None if unmatched else trade.realized_r,
+                    opened_at=None if unmatched else trade.opened_at,
+                    closed_at=None if unmatched else trade.closed_at,
                 )
             )
         return result
@@ -955,6 +1091,8 @@ def performance_breakdown(
         rows = session.execute(query).all()
         grouped: dict[str, list[MetricTrade]] = {}
         for trade, signal in rows:
+            if trade.source == "ACTUAL" and not _verified_actual(trade):
+                continue
             key = (
                 signal.strategy_name
                 if target_by == "strategy"
@@ -1206,12 +1344,54 @@ def get_recommendations() -> list[DashboardRecommendation]:
         for p in patterns
     ]
     advisor = ParameterAdvisor()
+    in_wr = Decimal("0")
+    in_pf = Decimal("0")
+    out_wr = Decimal("0")
+    out_pf = Decimal("0")
+    session = _dashboard_session()
+    try:
+        closed_rows = session.scalars(
+            select(PerformanceTrade)
+            .join(Signal, Signal.id == PerformanceTrade.signal_id)
+            .where(
+                PerformanceTrade.status == "CLOSED",
+                PerformanceTrade.realized_r.is_not(None),
+                Signal.status != "REJECTED",
+            )
+            .order_by(PerformanceTrade.closed_at.asc())
+        ).all()
+        if closed_rows:
+            split = max(1, int(len(closed_rows) * 0.7))
+            in_sample = closed_rows[:split]
+            out_sample = closed_rows[split:] or in_sample
+
+            def _subset_wr_pf(
+                rows: Sequence[PerformanceTrade],
+            ) -> tuple[Decimal, Decimal]:
+                rs = [Decimal(str(r.realized_r or 0)) for r in rows]
+                wins = sum(1 for val in rs if val > 0)
+                gross_win = sum((val for val in rs if val > 0), Decimal("0"))
+                gross_loss = abs(sum((val for val in rs if val < 0), Decimal("0")))
+                wr = (
+                    Decimal(str(wins)) / Decimal(str(len(rs))) * Decimal("100")
+                ).quantize(Decimal("0.1"))
+                pf = (
+                    (gross_win / gross_loss).quantize(Decimal("0.01"))
+                    if gross_loss > 0
+                    else Decimal("0")
+                )
+                return wr, pf
+
+            in_wr, in_pf = _subset_wr_pf(in_sample)
+            out_wr, out_pf = _subset_wr_pf(out_sample)
+    finally:
+        session.close()
     recs = advisor.generate_recommendations(
         converted,
-        in_sample_baseline_wr=Decimal("36.8"),
-        in_sample_baseline_pf=Decimal("0.23"),
-        out_of_sample_baseline_wr=Decimal("35.0"),
-        out_of_sample_baseline_pf=Decimal("0.20"),
+        in_sample_baseline_wr=in_wr,
+        in_sample_baseline_pf=in_pf,
+        out_of_sample_baseline_wr=out_wr,
+        out_of_sample_baseline_pf=out_pf,
     )
     res = [
         DashboardRecommendation(
@@ -1290,13 +1470,21 @@ def get_backtest_scenarios() -> list[DashboardTpSlScenario]:
             if not df.empty:
                 df.set_index("open_time", inplace=True)
 
+            sig_meta = signal.performance_metadata or {}
+            atr_raw = sig_meta.get("atr_m15")
+            if atr_raw is not None:
+                atr_est = float(atr_raw)
+            elif not df.empty:
+                atr_est = float((df["high"] - df["low"]).mean())
+            else:
+                atr_est = float(abs(signal.entry_min - signal.stop_loss)) / 1.5
             trades_data.append(
                 {
                     "direction": signal.direction,
                     "entry": float(signal.entry_min),
                     "stop_loss": float(signal.stop_loss),
                     "outcome": trade.outcome,
-                    "atr": 10.0,
+                    "atr": atr_est,
                     "candles": df,
                 }
             )

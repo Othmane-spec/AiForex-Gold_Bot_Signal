@@ -91,11 +91,18 @@ class TechnicalAnalysisEngine:
         bid: Decimal,
         ask: Decimal,
         generated_at: datetime | None = None,
+        *,
+        h1_ema200_history: pd.Series | None = None,
+        m15_ema200_history: pd.Series | None = None,
     ) -> MarketAnalysis:
         """Produce a standardized MarketAnalysis without look-ahead calculations."""
         # 1. Compute Indicators
-        h1_ind = calculate_indicators(h1_candles, self._config)
-        m15_ind = calculate_indicators(m15_candles, self._config)
+        h1_ind = calculate_indicators(
+            h1_candles, self._config, ema200_history=h1_ema200_history
+        )
+        m15_ind = calculate_indicators(
+            m15_candles, self._config, ema200_history=m15_ema200_history
+        )
 
         # 2. Market Structure Analysis
         h1_struct = analyze_structure(h1_candles)

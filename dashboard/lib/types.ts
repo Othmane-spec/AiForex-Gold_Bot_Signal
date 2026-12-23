@@ -9,6 +9,9 @@ export interface DashboardSignal {
   stop_loss: number;
   take_profit: number;
   risk_reward: number;
+  weighted_net_rr?: number | string | null;
+  gross_weighted_r?: number | string | null;
+  rr_basis?: string | null;
   confidence?: number | null;
   risk_decision?: string | null;
   generated_at: string;
@@ -43,6 +46,7 @@ export interface DashboardPerformance {
   break_even: number;
   partial_wins: number;
   open_trades: number;
+  unmatched_trades?: number;
   expired_signals: number;
   cancelled_trades: number;
   source: string;
@@ -60,6 +64,14 @@ export interface DashboardTrade {
   id: string;
   signal_id: string;
   source: string;
+  simulation_version?: string | null;
+  reconciliation_status?: string | null;
+  legacy_status?: string | null;
+  pnl_currency?: string | null;
+  broker_deal_count?: number | null;
+  broker_net_pnl?: number | string | null;
+  pnl_source?: string | null;
+  partial_tp_allocations?: Array<string | number> | null;
   status: string;
   outcome: "WIN" | "LOSS" | "PARTIAL WIN" | "BREAK EVEN" | "OPEN" | string;
   strategy?: string | null;

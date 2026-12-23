@@ -217,6 +217,7 @@ def _worker_request(
         ask=Decimal("2001.00"),
         max_spread=Decimal("3.00"),
         min_risk_reward=Decimal("2.0"),
+        rr_basis="FINAL_TARGET",  # legacy offline lifecycle regression, not live policy
         news_status="CLEAR",
         account_equity=Decimal("10000.00"),
         risk_per_trade=Decimal("0.005"),
@@ -281,21 +282,36 @@ def test_paper_trading_complete_signal_lifecycle() -> None:
             assert res.signal.status == "SENT"
             sig = res.signal
 
-            # Feed M15 candles: entry hit -> TP1 -> TP2 -> TP3 -> full close
+            # Feed complete M15 candles: price-touch entry, actual TP1 and final TP.
             sig_entry = sig.entry_max
             sig_risk = sig_entry - sig.stop_loss
             tp1_price = sig.take_profit_1 or (sig_entry + sig_risk)
-            tp3_price = sig.take_profit_3 or (sig_entry + Decimal("3") * sig_risk)
+            final_price = sig.take_profit
+            spread = Decimal(
+                sig.performance_metadata["simulation_plan"]["spread_price"]
+            )
+            bid_entry = sig_entry - spread
 
             session.add_all(
                 [
                     MarketCandle(
                         symbol_id=sym_id,
                         timeframe="M15",
+                        open_time=t0,
+                        open=bid_entry,
+                        high=bid_entry + Decimal("0.10"),
+                        low=bid_entry - Decimal("0.10"),
+                        close=bid_entry,
+                        tick_volume=100,
+                        is_complete=True,
+                    ),
+                    MarketCandle(
+                        symbol_id=sym_id,
+                        timeframe="M15",
                         open_time=t0 + timedelta(minutes=15),
-                        open=sig_entry,
+                        open=sig_entry + Decimal("0.20"),
                         high=tp1_price + Decimal("0.20"),
-                        low=sig_entry - Decimal("0.20"),
+                        low=sig_entry + Decimal("0.10"),
                         close=tp1_price,
                         tick_volume=120,
                         is_complete=True,
@@ -305,9 +321,9 @@ def test_paper_trading_complete_signal_lifecycle() -> None:
                         timeframe="M15",
                         open_time=t0 + timedelta(minutes=30),
                         open=tp1_price,
-                        high=tp3_price + Decimal("0.50"),
+                        high=final_price + Decimal("0.50"),
                         low=tp1_price,
-                        close=tp3_price,
+                        close=final_price,
                         tick_volume=140,
                         is_complete=True,
                     ),
@@ -558,7 +574,7 @@ def test_paper_trading_telegram_dashboard_consistency_and_historical_outcomes(
 
     t0 = datetime(2026, 11, 26, 8, 0, tzinfo=UTC)
     with Session(engine) as session:
-        # 1. Historical WIN signal (SENT)
+        # 1. Versioned WIN signal (SENT), replayed in an isolated database.
         win_sig = Signal(
             symbol_id=sym_id,
             strategy_id=strat_id,
@@ -570,6 +586,21 @@ def test_paper_trading_telegram_dashboard_consistency_and_historical_outcomes(
             entry_max=Decimal("2000.00"),
             stop_loss=Decimal("1995.00"),
             take_profit=Decimal("2010.00"),
+            take_profit_1=Decimal("2010.00"),
+            performance_metadata={
+                "partial_tp_allocations": ["1", "0", "0"],
+                "breakeven_mode": "NONE",
+                "simulation_plan": {
+                    "version": "causal-v2",
+                    "entry_type": "PRICE_TOUCH",
+                    "quote_model": "BID_FIXED_SPREAD_ESTIMATE",
+                    "spread_price": "0",
+                    "slippage_price_per_fill": "0",
+                    "commission_r_round_trip": "0",
+                    "risk_usd": "500",
+                    "trailing": "NONE",
+                },
+            },
             risk_reward=Decimal("2.00"),
             confidence=Decimal("0.90"),
             strategy_name="EMA_PULLBACK",
@@ -615,8 +646,8 @@ def test_paper_trading_telegram_dashboard_consistency_and_historical_outcomes(
                 MarketCandle(
                     symbol_id=sym_id,
                     timeframe="M15",
-                    open_time=t0 + timedelta(minutes=15),
-                    open=Decimal("2000.50"),
+                    open_time=t0,
+                    open=Decimal("2000.00"),
                     high=Decimal("2002.00"),
                     low=Decimal("1999.50"),
                     close=Decimal("2001.00"),
@@ -626,7 +657,7 @@ def test_paper_trading_telegram_dashboard_consistency_and_historical_outcomes(
                 MarketCandle(
                     symbol_id=sym_id,
                     timeframe="M15",
-                    open_time=t0 + timedelta(minutes=30),
+                    open_time=t0 + timedelta(minutes=15),
                     open=Decimal("2001.00"),
                     high=Decimal("2016.00"),
                     low=Decimal("2000.50"),

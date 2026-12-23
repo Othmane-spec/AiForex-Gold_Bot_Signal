@@ -36,19 +36,39 @@ class ConfluenceEngine:
         market_analysis: MarketAnalysis,
         risk_reward: Decimal,
         strategy_specific_aligned: bool = True,
+        *,
+        spread: Decimal | None = None,
     ) -> ConfluenceScore:
         """Score candidate setup on 7 objective components."""
         details: list[str] = []
 
-        # 1. H1 Trend Alignment (max 20 pts)
+        # 1. H1 Trend Alignment (max 20 pts) — structure + EMA50/200 when available
         h1_score = 0
         h1_trend = market_analysis.h1_structure.trend
         h1_regime = market_analysis.h1_regime.regime
+        h1_ind = market_analysis.h1_indicators
+        h1_ema_aligned = False
+        if (
+            "ema_50" in h1_ind.columns
+            and "ema_200" in h1_ind.columns
+            and not h1_ind.empty
+        ):
+            h1_ema50 = float(h1_ind["ema_50"].iloc[-1])
+            h1_ema200 = float(h1_ind["ema_200"].iloc[-1])
+            h1_close = float(h1_ind["close"].iloc[-1])
+            h1_ema_aligned = (
+                (h1_ema50 > h1_ema200 and h1_close > h1_ema200)
+                if direction == "BUY"
+                else (h1_ema50 < h1_ema200 and h1_close < h1_ema200)
+            )
 
         if direction == "BUY":
             if h1_regime == "BULLISH_TREND" and h1_trend == "BULLISH":
                 h1_score = 20
                 details.append("H1 trend and regime strongly bullish (+20)")
+            elif h1_ema_aligned and h1_regime != "BEARISH_TREND":
+                h1_score = 16
+                details.append("H1 EMA50/200 trend bullish (+16)")
             elif h1_trend == "BULLISH":
                 h1_score = 14
                 details.append("H1 structure bullish (+14)")
@@ -66,6 +86,9 @@ class ConfluenceEngine:
             if h1_regime == "BEARISH_TREND" and h1_trend == "BEARISH":
                 h1_score = 20
                 details.append("H1 trend and regime strongly bearish (+20)")
+            elif h1_ema_aligned and h1_regime != "BULLISH_TREND":
+                h1_score = 16
+                details.append("H1 EMA50/200 trend bearish (+16)")
             elif h1_trend == "BEARISH":
                 h1_score = 14
                 details.append("H1 structure bearish (+14)")
@@ -167,9 +190,25 @@ class ConfluenceEngine:
             rr_score = 0
             details.append(f"Suboptimal Risk/Reward {risk_reward:.1f}:1 (+0)")
 
-        # 7. Spread Conditions (max 5 pts)
-        spread_score = 5
-        details.append("Spread within acceptable parameters (+5)")
+        # 7. Spread / ATR Conditions (max 5 pts) — measured, never free
+        effective_spread = (
+            spread if spread is not None else market_analysis.current_spread
+        )
+        m15_atr = market_analysis.m15_regime.volatility.atr
+        if effective_spread is not None and m15_atr > 0:
+            spread_ratio = float(effective_spread) / m15_atr
+            if spread_ratio <= 0.05:
+                spread_score = 5
+                details.append(f"Tight spread ({spread_ratio:.2%} of ATR) (+5)")
+            elif spread_ratio <= 0.10:
+                spread_score = 3
+                details.append(f"Moderate spread ({spread_ratio:.2%} of ATR) (+3)")
+            else:
+                spread_score = 0
+                details.append(f"Wide spread ({spread_ratio:.2%} of ATR) (+0)")
+        else:
+            spread_score = 0
+            details.append("Spread/ATR data unavailable (+0)")
 
         total = (
             h1_score

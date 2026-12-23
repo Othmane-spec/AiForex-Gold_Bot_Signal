@@ -175,8 +175,9 @@ def test_strategy2_breakout_retest_buy():
         sr_zones=sr,
     )
 
-    # Simulate a bar that retested resistance at 2020.0 within last 4 bars + volume
+    # Simulate a genuine breakout from below resistance + retest + volume
     m15_ind = analysis.m15_indicators.copy()
+    m15_ind.iloc[-8, m15_ind.columns.get_loc("close")] = 2018.0
     m15_ind.iloc[-2, m15_ind.columns.get_loc("low")] = 2020.5
     m15_ind.iloc[-5, m15_ind.columns.get_loc("tick_volume")] = 350
 
@@ -390,6 +391,7 @@ def test_strategy2_breakout_retest_sell() -> None:
     m15.loc[:, "close"] = 2025.0
     m15.loc[:, "high"] = 2030.0
     m15.loc[:, "tick_volume"] = 250
+    m15.iloc[-8, m15.columns.get_loc("close")] = 2032.0
     m15.iloc[-2, m15.columns.get_loc("tick_volume")] = 300
     support = SupportResistanceZone(
         level_type="SUPPORT",

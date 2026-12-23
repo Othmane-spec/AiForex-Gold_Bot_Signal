@@ -57,6 +57,11 @@ class BreakoutRetestStrategy:
 
         # Check breakout displacement in recent bars (within last 10 bars)
         recent_bars = m15_ind.iloc[-10:]
+        # Require a prior close below resistance so existing trend levels do not
+        # masquerade as fresh breakouts.
+        prior_closes = m15_ind["close"].iloc[-20:-2]
+        if prior_closes.empty or not bool((prior_closes < res_level).any()):
+            return None
         highest_close = float(recent_bars["close"].max())
         displacement = highest_close - res_level
         if displacement < 0.4 * atr_14:
@@ -170,6 +175,11 @@ class BreakoutRetestStrategy:
 
         # Check breakout displacement in recent bars
         recent_bars = m15_ind.iloc[-10:]
+        # Require a prior close above support so existing downtrend levels do not
+        # masquerade as fresh breakdowns.
+        prior_closes = m15_ind["close"].iloc[-20:-2]
+        if prior_closes.empty or not bool((prior_closes > sup_level).any()):
+            return None
         lowest_close = float(recent_bars["close"].min())
         displacement = sup_level - lowest_close
         if displacement < 0.4 * atr_14:

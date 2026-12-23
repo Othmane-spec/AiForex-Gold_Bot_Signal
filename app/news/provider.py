@@ -95,6 +95,8 @@ class ForexFactoryCalendarProvider:
         self._cache_duration = cache_duration
         self._cached_events: list[EconomicEventItem] = []
         self._last_fetch_time: datetime | None = None
+        self._warned_missing_actuals = False
+        self.supports_actual_values: bool | None = None
 
     def fetch_events(
         self,
@@ -135,9 +137,28 @@ class ForexFactoryCalendarProvider:
                 return parsed
             raise ValueError("Economic calendar response must be a list")
 
+    @staticmethod
+    def _clean_raw_value(raw: object) -> str | None:
+        """Preserve numeric zero strings while rejecting None and blank values."""
+        if raw is None:
+            return None
+        text = str(raw).strip()
+        return text if text else None
+
     def _parse_feed_items(
         self, raw_items: list[dict[str, Any]]
     ) -> list[EconomicEventItem]:
+        if raw_items:
+            has_actual_key = any("actual" in item for item in raw_items)
+            self.supports_actual_values = has_actual_key
+            if not has_actual_key and not self._warned_missing_actuals:
+                logger.warning(
+                    "Economic calendar feed omits 'actual' values (%s); "
+                    "schedule/blackout gating remains active, but post-release "
+                    "surprise scoring requires an 'actual'-capable provider.",
+                    self._feed_url,
+                )
+                self._warned_missing_actuals = True
         events: list[EconomicEventItem] = []
         for item in raw_items:
             title = str(item.get("title", "")).strip()
@@ -174,9 +195,9 @@ class ForexFactoryCalendarProvider:
 
             slug = title_upper[:32].replace(" ", "_")
             event_key = f"USD_{slug}_{sched_at.strftime('%Y%m%d%H%M')}"
-            prev_raw = str(item.get("previous", "")) if item.get("previous") else None
-            fc_raw = str(item.get("forecast", "")) if item.get("forecast") else None
-            act_raw = str(item.get("actual", "")) if item.get("actual") else None
+            prev_raw = self._clean_raw_value(item.get("previous"))
+            fc_raw = self._clean_raw_value(item.get("forecast"))
+            act_raw = self._clean_raw_value(item.get("actual"))
 
             prev_val = parse_numeric_value(prev_raw)
             fc_val = parse_numeric_value(fc_raw)

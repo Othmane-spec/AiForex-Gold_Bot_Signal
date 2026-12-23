@@ -1,6 +1,6 @@
 """Deterministic validation for normalized market data."""
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -23,34 +23,41 @@ def is_market_closure(previous_time: datetime, current_time: datetime) -> bool:
     prev_weekday = previous_time.weekday()
     curr_weekday = current_time.weekday()
 
-    # Weekend break: Friday (4) / Saturday (5) to Sunday (6) / Monday (0)
-    if prev_weekday in (4, 5) and curr_weekday in (6, 0):
-        if timedelta(hours=20) <= diff <= timedelta(days=3, hours=12):
-            return True
-
-    # Daily maintenance break (1 to 4 hours on weekdays between 20:00 and 06:00 UTC)
-    if prev_weekday in (0, 1, 2, 3, 4) and diff <= timedelta(hours=4, minutes=15):
-        if previous_time.hour in (
-            20,
-            21,
-            22,
-            23,
-            0,
-            1,
-            2,
-            3,
-            4,
-        ) or current_time.hour in (22, 23, 0, 1, 2, 3, 4, 5):
-            return True
-        # Documented broker server halt on 2026-11-12, 2026-11-13, and 2026-11-19
-        if (
-            previous_time.year == 2026
-            and previous_time.month == 11
-            and previous_time.day in (12, 13, 19)
-        ):
-            return True
+    # Conservative UTC candidates, not a certified broker holiday calendar.
+    if (
+        prev_weekday == 4
+        and previous_time.hour >= 20
+        and curr_weekday == 6
+        and current_time.hour >= 20
+        and timedelta(hours=44) <= diff <= timedelta(hours=52)
+    ):
+        return True
+    if (
+        prev_weekday in (0, 1, 2, 3)
+        and previous_time.hour in (20, 21, 22, 23)
+        and (current_time.hour in (21, 22, 23, 0, 1))
+        and diff <= timedelta(hours=2)
+    ):
+        return True
 
     return False
+
+
+def is_observed_xau_rollover(previous: Candle, current: Candle) -> bool:
+    """Exact XAUUSD demo winter break verified from raw December MT5 bars.
+
+    The rule admits only the observed 21:00–23:00 UTC interval, not an arbitrary
+    three-hour gap. Other session/DST patterns must be separately qualified.
+    """
+    if previous.symbol.upper() != "XAUUSD" or current.symbol.upper() != "XAUUSD":
+        return False
+    close = previous.open_time + timeframe_interval(previous.timeframe)
+    return (
+        close.weekday() in (0, 1, 2, 3)
+        and close.hour == 21
+        and close.minute == close.second == close.microsecond == 0
+        and current.open_time == close + timedelta(hours=2)
+    )
 
 
 class DataValidator:
@@ -61,10 +68,15 @@ class DataValidator:
             raise ValueError("max_tick_age_seconds must be positive")
         self._max_tick_age_seconds = max_tick_age_seconds
 
-    def validate_candles(self, candles: Iterable[Candle]) -> list[Candle]:
+    def validate_candles(
+        self, candles: Iterable[Candle], *, now: datetime | None = None
+    ) -> list[Candle]:
         """Validate candles and return them in input order."""
         validated = list(candles)
         seen: set[tuple[str, str, datetime]] = set()
+        current = now or datetime.now(UTC)
+        if current.tzinfo is None or current.utcoffset() != timedelta(0):
+            raise DataValidationError("validation time must be UTC")
         for candle in validated:
             if candle.open_time.tzinfo is None:
                 raise DataValidationError("candle timestamps must include a timezone")
@@ -74,8 +86,18 @@ class DataValidator:
             if key in seen:
                 raise DataValidationError(f"duplicate candle: {key}")
             seen.add(key)
-            if not candle.is_complete:
+            interval = timeframe_interval(candle.timeframe)
+            if candle.open_time.timestamp() % interval.total_seconds() != 0:
+                raise DataValidationError(f"misaligned candle: {key}")
+            if not candle.is_complete or candle.open_time + interval > current:
                 raise DataValidationError(f"incomplete candle: {key}")
+            prices = (candle.open, candle.high, candle.low, candle.close)
+            if any(not value.is_finite() or value <= 0 for value in prices):
+                raise DataValidationError(f"non-finite or non-positive price: {key}")
+            if candle.spread is not None and (
+                not candle.spread.is_finite() or candle.spread < 0
+            ):
+                raise DataValidationError(f"invalid spread: {key}")
             if candle.tick_volume < 0:
                 raise DataValidationError(f"negative tick volume: {key}")
             if candle.low > min(candle.open, candle.close):
@@ -90,25 +112,45 @@ class DataValidator:
             raise DataValidationError("tick timestamp must include a timezone")
         if tick.timestamp.utcoffset() != UTC.utcoffset(None):
             raise DataValidationError("tick timestamps must be UTC")
+        if not tick.bid.is_finite() or not tick.ask.is_finite():
+            raise DataValidationError("bid and ask must be finite")
         if tick.bid <= Decimal("0") or tick.ask <= Decimal("0"):
             raise DataValidationError("bid and ask must be positive")
         if tick.ask < tick.bid:
             raise DataValidationError("ask must not be below bid")
         current = now or datetime.now(UTC)
+        if current.tzinfo is None or current.utcoffset() != timedelta(0):
+            raise DataValidationError("validation time must be UTC")
         age = (current - tick.timestamp).total_seconds()
         if age < 0 or age > self._max_tick_age_seconds:
             raise DataValidationError(f"stale tick: age={age:.2f}s")
         return tick
 
-    def validate_gaps(self, candles: Iterable[Candle]) -> list[Candle]:
+    def validate_gaps(
+        self,
+        candles: Iterable[Candle],
+        *,
+        allow_gap: Callable[[Candle, Candle], bool] | None = None,
+    ) -> list[Candle]:
         """Reject missing intervals in a chronological candle sequence."""
-        validated = sorted(candles, key=lambda candle: candle.open_time)
+        validated = list(candles)
         for previous, current in zip(validated, validated[1:], strict=False):
-            if previous.timeframe != current.timeframe:
-                raise DataValidationError("gap validation requires one timeframe")
+            if (previous.timeframe, previous.symbol) != (
+                current.timeframe,
+                current.symbol,
+            ):
+                raise DataValidationError(
+                    "gap validation requires one symbol/timeframe"
+                )
+            if current.open_time <= previous.open_time:
+                raise DataValidationError("candles must be in chronological order")
             expected = previous.open_time + timeframe_interval(previous.timeframe)
             if current.open_time != expected:
-                if not is_market_closure(previous.open_time, current.open_time):
+                if not (
+                    is_market_closure(previous.open_time, current.open_time)
+                    or is_observed_xau_rollover(previous, current)
+                    or (allow_gap is not None and allow_gap(previous, current))
+                ):
                     gap_msg = (
                         f"candle gap between {previous.open_time} "
                         f"and {current.open_time}"

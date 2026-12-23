@@ -1,10 +1,12 @@
 """Authorized Telegram callback parsing and lifecycle delegation."""
 
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Protocol
 from uuid import UUID
 
+from app.performance.broker_history import BrokerClaim
 from app.telegram.authorization import TelegramAuthorization
 
 
@@ -19,6 +21,14 @@ class SignalLifecycle(Protocol):
 
     def confirm_execution(self, signal_id: UUID, actor_id: str) -> None:
         """Record manual execution confirmation."""
+
+    def cancel(self, signal_id: UUID, actor_id: str) -> None:
+        """Cancel an unexecuted signal."""
+
+    def bind_execution(
+        self, signal_id: UUID, actor_id: str, claim: BrokerClaim
+    ) -> None:
+        """Record a declared broker position scope."""
 
     def report_closed(
         self,
@@ -48,6 +58,7 @@ class CallbackHandler:
     _actions = {
         "accept": "accept",
         "reject": "reject",
+        "cancel": "cancel",
         "confirm_execution": "confirm_execution",
         "report_closed": "report_closed",
     }
@@ -104,6 +115,36 @@ class CallbackHandler:
             r_multiple,
             label,
         )
+
+    def complete_position(
+        self, user_id: int, signal_id: UUID, claim: BrokerClaim
+    ) -> None:
+        self._authorization.require_authorized(user_id)
+        self._lifecycle.bind_execution(signal_id, str(user_id), claim)
+
+
+def parse_position_details(text: str) -> tuple[UUID, BrokerClaim]:
+    """Parse an explicit, restart-safe position declaration."""
+    parts = text.split()
+    if len(parts) != 8:
+        raise ValueError(
+            "expected signal_id account_key position_id opened_utc "
+            "entry volume risk currency"
+        )
+    try:
+        claim = BrokerClaim(
+            parts[1],
+            parts[2],
+            datetime.fromisoformat(parts[3]),
+            Decimal(parts[4]),
+            Decimal(parts[5]),
+            Decimal(parts[6]),
+            parts[7].upper(),
+        )
+        claim.validate()
+        return UUID(parts[0]), claim
+    except (InvalidOperation, ValueError) as exc:
+        raise ValueError("invalid broker position declaration") from exc
 
 
 def parse_close_details(text: str) -> tuple[Decimal, Decimal, Decimal, str]:

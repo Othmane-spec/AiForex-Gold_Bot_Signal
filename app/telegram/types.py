@@ -38,6 +38,10 @@ class SignalNotification:
     partial_tp_allocations: tuple[Decimal, ...] = ()
     trade_management_notes: tuple[str, ...] = ()
     validation_mode: str | None = None
+    simulation_plan_version: str | None = None
+    gross_weighted_r: Decimal | None = None
+    net_weighted_rr: Decimal | None = None
+    rr_basis: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

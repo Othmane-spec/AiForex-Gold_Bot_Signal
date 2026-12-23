@@ -6,6 +6,7 @@ from decimal import Decimal
 from numbers import Real
 from typing import Any
 
+from app.market_data.errors import DataValidationError
 from app.market_data.mt5_connector import MT5Gateway
 from app.market_data.symbol_mapper import SymbolMapper
 from app.market_data.types import Candle
@@ -65,6 +66,13 @@ class CandleCollector:
             explicit_completion = CandleCollector._field(
                 row, "is_complete", default=None
             )
+            volume = Decimal(str(CandleCollector._field(row, "tick_volume")))
+            if (
+                not volume.is_finite()
+                or volume < 0
+                or volume != volume.to_integral_value()
+            ):
+                raise DataValidationError("invalid MT5 tick volume")
             normalized.append(
                 Candle(
                     symbol=canonical_symbol,
@@ -74,7 +82,7 @@ class CandleCollector:
                     high=Decimal(str(CandleCollector._field(row, "high"))),
                     low=Decimal(str(CandleCollector._field(row, "low"))),
                     close=Decimal(str(CandleCollector._field(row, "close"))),
-                    tick_volume=int(CandleCollector._field(row, "tick_volume")),
+                    tick_volume=int(volume),
                     spread=(
                         Decimal(str(CandleCollector._field(row, "spread")))
                         if CandleCollector._field(row, "spread", default=None)
@@ -82,9 +90,8 @@ class CandleCollector:
                         else None
                     ),
                     is_complete=(
-                        bool(explicit_completion)
-                        if explicit_completion is not None
-                        else open_time + interval <= current
+                        open_time + interval <= current
+                        and (explicit_completion is None or bool(explicit_completion))
                     ),
                 ),
             )

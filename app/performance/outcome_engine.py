@@ -1,32 +1,50 @@
-"""Conservative outcome evaluation for manual and simulated XAUUSD trades."""
+"""Causal price-touch simulation with explicit costs and coverage."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Literal
+
+ZERO = Decimal("0")
+ONE = Decimal("1")
+PRECISION = Decimal("0.0000000001")
+VERSION = "causal-v2"
+
+
+def utc(value: datetime) -> datetime:
+    return value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)
 
 
 @dataclass(frozen=True, slots=True)
 class OutcomeCandle:
-    """Chronological OHLC data used by the evaluator."""
-
     timestamp: datetime
     high: Decimal
     low: Decimal
+    open: Decimal | None = None
+    close: Decimal | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class OutcomeSignal:
-    """Price levels and lifecycle window of one signal."""
-
     direction: Literal["BUY", "SELL"]
     entry: Decimal
     stop_loss: Decimal
-    take_profit_1: Decimal
-    take_profit_2: Decimal
+    take_profit_1: Decimal | None
+    take_profit_2: Decimal | None
     take_profit_3: Decimal | None
     generated_at: datetime
     expires_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class SimulationCosts:
+    """Estimated fixed bid/ask spread, per-fill slippage and round-trip fee in R."""
+
+    spread: Decimal = ZERO
+    slippage: Decimal = ZERO
+    commission_r: Decimal = ZERO
+    swap_r_per_day: Decimal | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,6 +54,8 @@ class OutcomeExit:
     allocation: Decimal
     realized_r: Decimal
     occurred_at: datetime
+    gross_r: Decimal = ZERO
+    cost_r: Decimal = ZERO
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,19 +65,81 @@ class OutcomeResult:
     entry_price: Decimal | None
     opened_at: datetime | None
     closed_at: datetime | None
-    realized_r: Decimal
+    realized_r: Decimal | None
     exits: tuple[OutcomeExit, ...]
     reason: str | None = None
-    mfe: Decimal = Decimal("0")
-    mae: Decimal = Decimal("0")
+    mfe: Decimal = ZERO
+    mae: Decimal = ZERO
     bars_held: int = 0
-    mfe_r: Decimal = Decimal("0")
-    mae_r: Decimal = Decimal("0")
+    mfe_r: Decimal = ZERO
+    mae_r: Decimal = ZERO
     reversal_after_tp1: bool = False
 
 
 class AmbiguousCandleError(ValueError):
-    """Raised when a candle touches SL and TP without determinable ordering."""
+    """Order of price touches is not inferable."""
+
+
+def validate_plan(
+    signal: OutcomeSignal,
+    allocations: tuple[Decimal, Decimal, Decimal],
+    breakeven_mode: str,
+    costs: SimulationCosts,
+) -> list[tuple[str, Decimal, Decimal]]:
+    if signal.direction not in {"BUY", "SELL"}:
+        raise ValueError("invalid direction")
+    if utc(signal.expires_at) <= utc(signal.generated_at):
+        raise ValueError("expiry must follow generation")
+    if any(not p.is_finite() or p <= ZERO for p in (signal.entry, signal.stop_loss)):
+        raise ValueError("invalid entry or stop")
+    sign = ONE if signal.direction == "BUY" else -ONE
+    if (signal.entry - signal.stop_loss) * sign <= ZERO:
+        raise ValueError("stop must be on risk side")
+    if (
+        len(allocations) != 3
+        or any(
+            not a.is_finite() or a < ZERO or a != a.quantize(Decimal("0.000001"))
+            for a in allocations
+        )
+        or sum(allocations) != ONE
+    ):
+        raise ValueError("allocations must be nonnegative and sum to one")
+    targets = []
+    previous = signal.entry
+    absent = False
+    for i, (p, a) in enumerate(
+        zip(
+            (signal.take_profit_1, signal.take_profit_2, signal.take_profit_3),
+            allocations,
+            strict=True,
+        ),
+        1,
+    ):
+        if p is None:
+            absent = True
+            if a != ZERO:
+                raise ValueError("absent target has an allocation")
+            continue
+        if (
+            absent
+            or not p.is_finite()
+            or p <= ZERO
+            or (p - previous) * sign <= ZERO
+            or a <= ZERO
+        ):
+            raise ValueError(
+                "present targets must be contiguous, ordered and allocated"
+            )
+        targets.append((f"TP{i}", p, a))
+        previous = p
+    if not targets or breakeven_mode not in {"NONE", *(t[0] for t in targets)}:
+        raise ValueError("invalid targets or breakeven mode")
+    for value in (costs.spread, costs.slippage, costs.commission_r):
+        if not value.is_finite() or value < ZERO:
+            raise ValueError("invalid cost")
+    if costs.swap_r_per_day is not None and not costs.swap_r_per_day.is_finite():
+        raise ValueError("invalid swap")
+    return targets
 
 
 def evaluate_simulated_signal(
@@ -69,217 +151,228 @@ def evaluate_simulated_signal(
         Decimal("0.35"),
         Decimal("0.25"),
     ),
+    breakeven_mode: str = "TP1",
+    as_of: datetime | None = None,
+    interval: timedelta = timedelta(minutes=15),
+    expected_open: Callable[[datetime], bool] | None = None,
+    costs: SimulationCosts = SimulationCosts(),
+    trailing_after_tp2: bool = False,
 ) -> OutcomeResult:
-    """Evaluate one signal without assuming a favorable intrabar order."""
-    if signal.direction not in {"BUY", "SELL"}:
-        raise ValueError("direction must be BUY or SELL")
-    if len(allocations) != 3 or sum(allocations) != Decimal("1"):
-        raise ValueError("TP allocations must contain three values summing to 1")
-    ordered = [c for c in candles if signal.generated_at <= c.timestamp]
-    entry_candle = next(
-        (
-            c
-            for c in ordered
-            if c.timestamp <= signal.expires_at and c.low <= signal.entry <= c.high
-        ),
-        None,
-    )
-    if entry_candle is None:
-        return OutcomeResult(
-            "EXPIRED",
-            "EXPIRED",
-            None,
-            None,
-            None,
-            Decimal("0"),
-            (),
-            "entry not reached before expiry",
-        )
+    """Use closed bars only, with no assumed favorable intrabar path.
 
-    targets = (
-        ("TP1", signal.take_profit_1, allocations[0]),
-        ("TP2", signal.take_profit_2, allocations[1]),
-        ("TP3", signal.take_profit_3, allocations[2]),
-    )
-    remaining = Decimal("1")
+    Price-touch entry (ask BUY, bid SELL); exits use the opposite quote.
+    Bar-close times denote observations, not exact execution timestamps.
+    A trusted calendar may exclude closed sessions. Missing bars block
+    conclusions. Smaller complete bars (M1) can resolve some ambiguity.
+    """
+    targets = validate_plan(signal, allocations, breakeven_mode, costs)
+    if interval not in (
+        timedelta(minutes=1),
+        timedelta(minutes=15),
+        timedelta(hours=1),
+    ):
+        raise ValueError("unsupported interval")
+    if trailing_after_tp2 and (len(targets) != 3 or interval != timedelta(minutes=15)):
+        raise ValueError("trailing requires three targets and M15 observations")
+    as_of = utc(as_of or datetime.now(UTC))
+    generated, expiry = utc(signal.generated_at), utc(signal.expires_at)
+    sign = ONE if signal.direction == "BUY" else -ONE
+    risk = abs(signal.entry - signal.stop_loss)
+    entry_fill = signal.entry + sign * costs.slippage
+    if entry_fill <= ZERO:
+        raise ValueError("invalid entry fill")
+    entry_shift = costs.spread if sign == ONE else ZERO
+    exit_shift = ZERO if sign == ONE else costs.spread
+    opened: datetime | None = None
     exits: list[OutcomeExit] = []
-    entry = signal.entry
-    risk = abs(entry - signal.stop_loss)
-    if risk <= 0:
-        raise ValueError("stop loss must differ from entry")
-
-    current_stop = signal.stop_loss
-    is_breakeven = False
-    max_fav = Decimal("0")
-    max_adv = Decimal("0")
+    remaining = ONE
+    stop = signal.stop_loss
     bars_held = 0
+    max_fav = max_adv = ZERO
+    previous_bars: list[OutcomeCandle] = []
+    stop_label = "SL"
 
-    for candle in ordered[ordered.index(entry_candle) :]:
-        bars_held += 1
-        if signal.direction == "BUY":
-            fav = max(Decimal("0"), candle.high - entry)
-            adv = max(Decimal("0"), entry - candle.low)
-        else:
-            fav = max(Decimal("0"), entry - candle.low)
-            adv = max(Decimal("0"), candle.high - entry)
-        if fav > max_fav:
-            max_fav = fav
-        if adv > max_adv:
-            max_adv = adv
-
-        hit_stop = (
-            candle.low <= current_stop
-            if signal.direction == "BUY"
-            else candle.high >= current_stop
+    def result(
+        status: str, reason: str, closed: datetime | None = None
+    ) -> OutcomeResult:
+        net = sum((e.realized_r for e in exits), ZERO)
+        outcome = status
+        if status == "CLOSED":
+            outcome = (
+                "WIN"
+                if net > ZERO and all(e.target.startswith("TP") for e in exits)
+                else "PARTIAL_WIN"
+                if net > ZERO
+                else "BREAK_EVEN"
+                if net == ZERO
+                else "LOSS"
+            )
+        return OutcomeResult(
+            status,
+            outcome,
+            entry_fill if opened is not None else None,
+            opened,
+            closed,
+            net if status in {"CLOSED", "OPEN", "EXPIRED"} else None,
+            tuple(exits),
+            reason,
+            max_fav,
+            max_adv,
+            bars_held,
+            (max_fav / risk).quantize(Decimal("0.01")),
+            (max_adv / risk).quantize(Decimal("0.01")),
+            stop_label == "BE" and any(e.target == "TP1" for e in exits),
         )
-        pending = [
-            (target_name, target_price, alloc)
-            for target_name, target_price, alloc in targets
-            if target_price is not None and target_name not in {e.target for e in exits}
-        ]
-        hit_targets = [
-            (target_name, target_price, alloc)
-            for target_name, target_price, alloc in pending
-            if (
-                candle.high >= target_price
-                if signal.direction == "BUY"
-                else candle.low <= target_price
+
+    def add_exit(
+        label: str, level: Decimal, alloc: Decimal, observed: datetime
+    ) -> None:
+        nonlocal remaining
+        price = level - sign * costs.slippage
+        gross = (((level - signal.entry) * sign / risk) * alloc).quantize(PRECISION)
+        # Spread is incorporated into quote-touch conditions; do not subtract it twice.
+        fee = (costs.slippage * 2 / risk + costs.commission_r) * alloc
+        if costs.swap_r_per_day is not None and opened is not None:
+            fee += costs.swap_r_per_day * (observed.date() - opened.date()).days * alloc
+        fee = fee.quantize(PRECISION)
+        exits.append(
+            OutcomeExit(label, price, alloc, gross - fee, observed, gross, fee)
+        )
+        remaining -= alloc
+
+    epoch = datetime(1970, 1, 1, tzinfo=UTC)
+    start = epoch + ((generated - epoch) // interval) * interval
+    relevant = [
+        c
+        for c in candles
+        if start <= utc(c.timestamp) and utc(c.timestamp) + interval <= as_of
+    ]
+    by_time = {utc(c.timestamp): c for c in relevant}
+    if len(by_time) != len(relevant) or any((t - epoch) % interval for t in by_time):
+        return result("DATA_UNAVAILABLE", "duplicate or off-grid candles")
+    if as_of < generated:
+        return result("PENDING", "signal not generated at cutoff")
+    cur = start
+    while cur < as_of:
+        if opened is None and cur >= expiry:
+            return result(
+                "EXPIRED", "entry not reached with full coverage before expiry"
             )
-        ]
-        if hit_stop and hit_targets:
-            mfe_r = (
-                (max_fav / risk).quantize(Decimal("0.01")) if risk > 0 else Decimal("0")
+        if expected_open is not None and not expected_open(cur):
+            if cur in by_time:
+                return result("DATA_UNAVAILABLE", "unexpected candle outside calendar")
+            cur += interval
+            previous_bars.clear()
+            continue
+        end = cur + interval
+        if end > as_of:
+            break
+        c = by_time.get(cur)
+        if c is None:
+            return result(
+                "DATA_UNAVAILABLE", "missing expected closed candle: " + cur.isoformat()
             )
-            mae_r = (
-                (max_adv / risk).quantize(Decimal("0.01")) if risk > 0 else Decimal("0")
+        prices = [c.high, c.low] + [x for x in (c.open, c.close) if x is not None]
+        if (
+            any(not p.is_finite() or p <= ZERO for p in prices)
+            or c.high < c.low
+            or any(not c.low <= p <= c.high for p in prices[2:])
+        ):
+            return result("DATA_UNAVAILABLE", "invalid OHLC")
+        lo, hi = c.low + exit_shift, c.high + exit_shift
+        op = c.open + exit_shift if c.open is not None else None
+        entry_at_open = False
+        if opened is None:
+            touched = c.low + entry_shift <= signal.entry <= c.high + entry_shift
+            if not touched:
+                cur = end
+                continue
+            entry_at_open = (
+                c.open is not None
+                and c.open + entry_shift == signal.entry
+                and generated <= cur < expiry
             )
-            return OutcomeResult(
-                "AMBIGUOUS",
-                "AMBIGUOUS",
-                entry,
-                entry_candle.timestamp,
-                candle.timestamp,
-                Decimal("0"),
-                tuple(exits),
-                "SL and TP touched in the same candle",
-                mfe=max_fav,
-                mae=max_adv,
-                bars_held=bars_held,
-                mfe_r=mfe_r,
-                mae_r=mae_r,
-                reversal_after_tp1=is_breakeven,
+            if not entry_at_open and (cur < generated or end > expiry):
+                return result("AMBIGUOUS", "entry touch overlaps generation or expiry")
+            opened = cur if entry_at_open else end
+            entering = True
+        else:
+            entering = False
+
+        # Three completed M15 bars confirm a swing. Ratchet on the next bar.
+        if (
+            trailing_after_tp2
+            and any(e.target == "TP2" for e in exits)
+            and len(previous_bars) >= 3
+        ):
+            a, b, d = previous_bars[-3:]
+            candidate = b.low + exit_shift if sign == ONE else b.high + exit_shift
+            swing = (
+                b.low < min(a.low, d.low)
+                if sign == ONE
+                else b.high > max(a.high, d.high)
             )
+            if swing and (candidate - stop) * sign > ZERO:
+                stop, stop_label = candidate, "TRAIL"
+
+        def stop_touched(level: Decimal, low: Decimal = lo, high: Decimal = hi) -> bool:
+            return low <= level if sign == ONE else high >= level
+
+        hit_stop = stop_touched(stop)
+        pending = [t for t in targets if t[0] not in {e.target for e in exits}]
+        hits = [t for t in pending if (hi >= t[1] if sign == ONE else lo <= t[1])]
+        if entering and not entry_at_open and (hit_stop or hits):
+            # The entry is reached, but chronology of exits is unprovable.
+            return result("AMBIGUOUS", "entry and exit touched in same bar")
+        bars_held += 1
+        # Excursions are lower bounds from complete bars held, not exact MFE/MAE.
+        if not entering and not hit_stop and not hits:
+            max_fav = max(
+                max_fav, (hi - entry_fill) if sign == ONE else (entry_fill - lo)
+            )
+            max_adv = max(
+                max_adv, (entry_fill - lo) if sign == ONE else (hi - entry_fill)
+            )
+        if (
+            op is not None
+            and (op - stop) * sign <= ZERO
+            and (not entering or entry_at_open)
+        ):
+            add_exit(stop_label, op, remaining, cur)
+            return result("CLOSED", "stop at opening quote (gap possible)", cur)
+        if hit_stop and hits:
+            return result("AMBIGUOUS", "SL and TP touched in same bar")
         if hit_stop:
-            exit_target = "BE" if is_breakeven else "SL"
-            exit_price = entry if is_breakeven else signal.stop_loss
-            realized_exit_r = (
-                Decimal("0") if is_breakeven else (Decimal("-1") * remaining)
+            add_exit(stop_label, stop, remaining, end)
+            return result("CLOSED", "stop touched", end)
+        # Reversal to newly activated BE after TP may occur in this same bar.
+        if (
+            hits
+            and stop_touched(entry_fill)
+            and any(
+                t[0] == breakeven_mode
+                and sum(x[2] for x in hits if x[0] <= t[0]) < remaining
+                for t in hits
             )
-            exits.append(
-                OutcomeExit(
-                    exit_target,
-                    exit_price,
-                    remaining,
-                    realized_exit_r,
-                    candle.timestamp,
-                )
+        ):
+            return result(
+                "AMBIGUOUS", "TP and newly activated BE may reverse in same bar"
             )
-            return _final_result(
-                signal,
-                entry_candle.timestamp,
-                candle.timestamp,
-                entry,
-                exits,
-                max_fav,
-                max_adv,
-                bars_held,
-                risk,
-                is_breakeven,
-            )
-        for target, price, allocation in hit_targets:
-            assert price is not None
-            applied = min(allocation, remaining)
-            distance = (price - entry) if signal.direction == "BUY" else (entry - price)
-            exits.append(
-                OutcomeExit(
-                    target, price, applied, distance / risk * applied, candle.timestamp
-                )
-            )
-            remaining -= applied
-            if target == "TP1":
-                current_stop = entry
-                is_breakeven = True
-            if remaining <= 0:
-                return _final_result(
-                    signal,
-                    entry_candle.timestamp,
-                    candle.timestamp,
-                    entry,
-                    exits,
-                    max_fav,
-                    max_adv,
-                    bars_held,
-                    risk,
-                    False,
-                )
-    mfe_r = (max_fav / risk).quantize(Decimal("0.01")) if risk > 0 else Decimal("0")
-    mae_r = (max_adv / risk).quantize(Decimal("0.01")) if risk > 0 else Decimal("0")
-    return OutcomeResult(
-        "OPEN",
-        "OPEN",
-        entry,
-        entry_candle.timestamp,
-        None,
-        sum((e.realized_r for e in exits), Decimal("0")),
-        tuple(exits),
-        "trade remains open",
-        mfe=max_fav,
-        mae=max_adv,
-        bars_held=bars_held,
-        mfe_r=mfe_r,
-        mae_r=mae_r,
-        reversal_after_tp1=False,
-    )
-
-
-def _final_result(
-    signal: OutcomeSignal,
-    opened_at: datetime,
-    closed_at: datetime,
-    entry: Decimal,
-    exits: list[OutcomeExit],
-    max_fav: Decimal = Decimal("0"),
-    max_adv: Decimal = Decimal("0"),
-    bars_held: int = 0,
-    risk: Decimal = Decimal("1"),
-    reversal_after_tp1: bool = False,
-) -> OutcomeResult:
-    realized = sum((e.realized_r for e in exits), Decimal("0"))
-    has_tp = any(e.target.startswith("TP") for e in exits)
-    full_tp = any(e.target == "TP3" for e in exits)
-    outcome = (
-        "WIN"
-        if realized > 0 and full_tp
-        else "PARTIAL_WIN"
-        if has_tp and realized > 0
-        else "BREAK_EVEN"
-        if realized == 0
-        else "LOSS"
-    )
-    mfe_r = (max_fav / risk).quantize(Decimal("0.01")) if risk > 0 else Decimal("0")
-    mae_r = (max_adv / risk).quantize(Decimal("0.01")) if risk > 0 else Decimal("0")
-    return OutcomeResult(
-        "CLOSED",
-        outcome,
-        entry,
-        opened_at,
-        closed_at,
-        realized,
-        tuple(exits),
-        mfe=max_fav,
-        mae=max_adv,
-        bars_held=bars_held,
-        mfe_r=mfe_r,
-        mae_r=mae_r,
-        reversal_after_tp1=reversal_after_tp1,
-    )
+        for label, price, alloc in hits:
+            add_exit(label, price, alloc, end)
+            if remaining == ZERO:
+                return result("CLOSED", "all actual targets filled", end)
+            if label == breakeven_mode:
+                stop, stop_label = entry_fill, "BE"
+        previous_bars.append(c)
+        previous_bars = previous_bars[-3:]
+        cur = end
+    if opened is not None:
+        return result("OPEN", "position remains open at cutoff")
+    if cur >= expiry:
+        return result("EXPIRED", "entry not reached with full coverage before expiry")
+    if as_of >= expiry:
+        return result(
+            "DATA_UNAVAILABLE", "expiry window not covered by closed observations"
+        )
+    return result("PENDING", "awaiting entry or expiration")

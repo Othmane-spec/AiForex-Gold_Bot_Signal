@@ -41,7 +41,7 @@ def test_simulated_partial_targets_use_configured_allocations() -> None:
     candles = [
         OutcomeCandle(signal.generated_at, Decimal("101"), Decimal("99")),
         OutcomeCandle(
-            signal.generated_at + timedelta(hours=1), Decimal("106"), Decimal("100")
+            signal.generated_at + timedelta(hours=1), Decimal("106"), Decimal("101")
         ),
         OutcomeCandle(
             signal.generated_at + timedelta(hours=2), Decimal("111"), Decimal("105")
@@ -51,7 +51,12 @@ def test_simulated_partial_targets_use_configured_allocations() -> None:
         ),
     ]
 
-    result = evaluate_simulated_signal(signal, candles)
+    result = evaluate_simulated_signal(
+        signal,
+        candles,
+        interval=timedelta(hours=1),
+        as_of=signal.generated_at + timedelta(hours=4),
+    )
 
     assert result.outcome == "WIN"
     assert [exit.target for exit in result.exits] == ["TP1", "TP2", "TP3"]
@@ -86,7 +91,7 @@ def test_metrics_use_positive_realized_partial_wins_in_win_rate() -> None:
     assert metrics["profit_factor"] == Decimal("2.3")
 
 
-def test_evaluate_expired_signals_ignores_and_purges_rejected_signals() -> None:
+def test_evaluate_expired_signals_preserves_legacy_rejected_results() -> None:
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(engine)
     now = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
@@ -151,7 +156,7 @@ def test_evaluate_expired_signals_ignores_and_purges_rejected_signals() -> None:
             generated_at=now,
             expires_at=now + timedelta(hours=4),
         )
-        # Pre-existing simulated trade for rejected signal to test purge
+        # Pre-existing simulated trade remains immutable, even if rejected.
         bad_trade = PerformanceTrade(
             id=uuid.uuid4(),
             signal_id=rejected_signal.id,
@@ -186,7 +191,7 @@ def test_evaluate_expired_signals_ignores_and_purges_rejected_signals() -> None:
 
         # Check outcomes
         trades = session.scalars(select(PerformanceTrade)).all()
-        # bad_trade must be purged, and ONLY approved_signal has a PerformanceTrade
+        # No legacy signal is re-evaluated or purged.
         assert len(trades) == 1
-        assert trades[0].signal_id == approved_signal.id
+        assert trades[0].signal_id == rejected_signal.id
         assert trades[0].source == "SIMULATED"

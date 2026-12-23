@@ -6,6 +6,7 @@ from uuid import UUID
 
 from app.config import Settings, get_settings
 from app.database.session import session_scope
+from app.performance.broker_history import BrokerClaim
 from app.signals.lifecycle import SignalLifecycleService
 from app.signals.repository import SqlAlchemySignalStore
 from app.telegram.authorization import TelegramAuthorization
@@ -39,6 +40,14 @@ class DatabaseLifecycle:
 
     def confirm_execution(self, signal_id: UUID, actor_id: str) -> None:
         self._run(lambda service: service.confirm_execution(signal_id, actor_id))
+
+    def cancel(self, signal_id: UUID, actor_id: str) -> None:
+        self._run(lambda service: service.cancel(signal_id, actor_id))
+
+    def bind_execution(
+        self, signal_id: UUID, actor_id: str, claim: BrokerClaim
+    ) -> None:
+        self._run(lambda service: service.bind_execution(signal_id, actor_id, claim))
 
     def report_closed(
         self,

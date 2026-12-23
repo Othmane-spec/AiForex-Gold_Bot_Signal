@@ -71,8 +71,13 @@ Lors de l’audit de référence, les 220 tests Python, Ruff et le build Next.js
 
 ### 8. Rétablir les contrôles et valider une session de démonstration
 
+- [x] Envoi Telegram d’un signal XAUUSD approuvé en mode `DUAL_AI`. Le premier signal observé le 15 décembre à 01 h 02 UTC et celui du 17 décembre 2026 à 14 h 16 UTC ont chacun deux envois `NEW_SIGNAL` au statut `SENT`, avec un identifiant de message Telegram pour chaque destinataire.
+
 - [x] Corriger les erreurs mypy des modules IA et MCP. Anthropic traite les blocs texte et remonte une erreur explicite si la réponse n’en contient aucun.
-- [ ] En environnement de démonstration, vérifier le parcours d’un signal jusqu’à Telegram et l’enregistrement du résultat manuel. Vérifier aussi la visibilité des rejets, des indisponibilités et des simulations dans le dashboard. Consigner la configuration, la période, le nombre de signaux et les incidents observés.
+- [x] Secours Gemini enregistré dans la configuration locale. Un nouveau processus charge NVIDIA avec Gemini en secours, un délai de 90 secondes et deux analyses obligatoires. Le mode à un seul modèle est désactivé.
+- [x] Vérification du dashboard démo le 17 décembre. La page renvoie HTTP 200 avec les signaux `REJECTED` et les trades `SIMULATED`. Le journal du dashboard expose un rejet pour prix périmés, des bougies H1/M15 manquantes et une erreur de résolution DNS lors de la collecte H1.
+- [x] Bilan du 14 décembre 2026 à 18 h 41 UTC au contrôle du 17 décembre. Sur 22 signaux, 16 ont le statut `REJECTED`, 4 `SENT` et 2 `VALIDATED`. Le journal Telegram contient 10 envois `NEW_SIGNAL` avec identifiant de message pour 6 signaux distincts. La base contient 2 simulations clôturées et 3 expirées pour cette période. Les incidents observés comprennent les délais NVIDIA et les interruptions de collecte.
+- [ ] Vérifier l’enregistrement du résultat d’une exécution manuelle en démo. Le 17 décembre, l’historique du compte MT5 démo contient zéro transaction d’achat ou de vente depuis le début de la période. Aucun des signaux de la période n’a d’exécution utilisateur ou de résultat manuel enregistré. Reprendre avec un ticket MT5 clôturé et le signal correspondant.
 - **Acceptation.** Les contrôles de code réussissent et chaque scénario de démonstration laisse une trace consultable. La validation de fonctionnement et l’évaluation des stratégies sont documentées séparément.
 - **Fichiers.** [CI](../.github/workflows/ci.yml), [fournisseurs IA](../app/ai/providers.py), [serveur MCP](../app/mcp_server/server.py).
 

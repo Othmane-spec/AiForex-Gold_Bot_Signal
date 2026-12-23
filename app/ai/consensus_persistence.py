@@ -1,5 +1,6 @@
 """Persistence workflow for auditable AI consensus decisions."""
 
+import hashlib
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -9,7 +10,11 @@ from sqlalchemy.orm import Session
 
 from app.ai.consensus_engine import ConsensusEngine, ConsensusResult
 from app.ai.orchestrator import OrchestrationResult
-from app.database.repositories import SignalAnalysisRepository, SystemEventRepository
+from app.database.repositories import (
+    AiRunRepository,
+    SignalAnalysisRepository,
+    SystemEventRepository,
+)
 from app.logging_config import redact_secrets
 from app.risk.types import RiskAssessment
 
@@ -49,31 +54,72 @@ class ConsensusPersistenceService:
             risk_assessment=risk_assessment,
         )
         persisted = 0
+        request_hash = hashlib.sha256(
+            orchestration.prompt.encode("utf-8")
+        ).hexdigest()
+        ai_runs = AiRunRepository(session)
         if signal_id is not None:
             analyses = SignalAnalysisRepository(session)
             for provider in orchestration.providers:
                 if provider.response is None:
+                    error_text = redact_secrets(
+                        provider.error or "provider returned no response"
+                    )
                     analyses.add(
                         signal_id=signal_id,
                         provider=provider.provider,
                         model=provider.model,
                         decision="ERROR",
-                        response={
-                            "error": redact_secrets(
-                                provider.error or "provider returned no response"
-                            )
-                        },
+                        response={"error": error_text},
                         created_at=occurred_at,
+                    )
+                    ai_runs.add(
+                        signal_id=signal_id,
+                        provider=provider.provider,
+                        model=provider.model,
+                        status="FAILED",
+                        request_hash=request_hash,
+                        response_hash=None,
+                        input_metadata={
+                            "expected_symbol": expected_symbol,
+                            "expected_timeframe": expected_timeframe,
+                        },
+                        output_metadata={"error": error_text},
+                        started_at=occurred_at,
+                        finished_at=occurred_at,
                     )
                     persisted += 1
                     continue
+                response_payload = provider.response.model_dump(mode="json")
+                response_hash = hashlib.sha256(
+                    provider.response.model_dump_json().encode("utf-8")
+                ).hexdigest()
                 analyses.add(
                     signal_id=signal_id,
                     provider=provider.provider,
                     model=provider.model,
                     decision=provider.response.decision,
-                    response=provider.response.model_dump(mode="json"),
+                    response=response_payload,
                     created_at=occurred_at,
+                )
+                ai_runs.add(
+                    signal_id=signal_id,
+                    provider=provider.provider,
+                    model=provider.model,
+                    status="SUCCEEDED",
+                    request_hash=request_hash,
+                    response_hash=response_hash,
+                    input_metadata={
+                        "expected_symbol": expected_symbol,
+                        "expected_timeframe": expected_timeframe,
+                    },
+                    output_metadata={
+                        "decision": provider.response.decision,
+                        "direction": provider.response.direction,
+                        "confidence": provider.response.confidence,
+                    },
+                    started_at=occurred_at,
+                    finished_at=occurred_at,
                 )
                 persisted += 1
 

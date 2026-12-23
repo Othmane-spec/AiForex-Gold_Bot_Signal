@@ -22,10 +22,15 @@ def analyze_multi_timeframe(
     h1: pd.DataFrame,
     m15: pd.DataFrame,
     config: IndicatorConfig | None = None,
+    *,
+    h1_ema200_history: pd.Series | None = None,
+    m15_ema200_history: pd.Series | None = None,
 ) -> MultiTimeframeAnalysis:
     """Calculate independent H1 and M15 contexts from completed candles."""
-    h1_indicators = calculate_indicators(h1, config)
-    m15_indicators = calculate_indicators(m15, config)
+    h1_indicators = calculate_indicators(h1, config, ema200_history=h1_ema200_history)
+    m15_indicators = calculate_indicators(
+        m15, config, ema200_history=m15_ema200_history
+    )
     return MultiTimeframeAnalysis(
         h1=analyze_structure(h1_indicators),
         m15=analyze_structure(m15_indicators),

@@ -4,10 +4,15 @@ import asyncio
 import importlib
 import logging
 from typing import Any, Protocol
+from uuid import UUID
 
 from app.signals.state import SignalLifecycleError
 from app.telegram.authorization import TelegramAuthorization
-from app.telegram.callbacks import CallbackHandler, parse_close_details
+from app.telegram.callbacks import (
+    CallbackHandler,
+    parse_close_details,
+    parse_position_details,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -36,15 +41,12 @@ def create_telegram_application(
         application_type = telegram_ext.Application
         callback_query_handler = telegram_ext.CallbackQueryHandler
         command_handler = telegram_ext.CommandHandler
-        message_handler = telegram_ext.MessageHandler
-        filters = telegram_ext.filters
     except ImportError as exc:
         raise RuntimeError("python-telegram-bot package is not installed") from exc
     application = application_type.builder().token(token).build()
     configured_authorization = authorization or _authorization_from_handler(
         callback_handler
     )
-    pending_closures: dict[int, Any] = {}
 
     async def command_start(update: Any, context: Any) -> None:
         del context
@@ -60,7 +62,10 @@ def create_telegram_application(
             return
         await update.message.reply_text(
             "/start - bot status\n/status - operational status\n"
-            "/chatid - show this chat ID (admins only)\n/help - commands"
+            "/chatid - show this chat ID (admins only)\n"
+            "/position - declare an MT5 position\n"
+            "/report_close - report a closure for verification\n"
+            "/cancel_signal - cancel an unexecuted signal\n/help - commands"
         )
 
     async def command_status(update: Any, context: Any) -> None:
@@ -101,15 +106,22 @@ def create_telegram_application(
             return
         if result.accepted:
             if result.action == "report_closed" and result.signal_id is not None:
-                pending_closures[query.from_user.id] = result.signal_id
                 await query.answer("Closure details required.")
                 if query.message is not None:
                     await query.message.reply_text(
-                        "Send: exit_price pnl r_multiple label\nExample: 2010 50 2 WIN"
+                        f"Send /report_close {result.signal_id} "
+                        "exit_price pnl r_multiple label. "
+                        "The declaration is pending broker verification."
                     )
                 return
             await query.answer("Action recorded.")
             if query.message is not None:
+                if result.action == "accept" and result.signal_id is not None:
+                    await query.message.reply_text(
+                        f"Accepted (no execution confirmed). After a manual execution, "
+                        f"use /position {result.signal_id} account_key position_id "
+                        "opened_utc entry volume initial_risk currency."
+                    )
                 await query.edit_message_reply_markup(
                     reply_markup=inline_keyboard_markup([])
                 )
@@ -117,27 +129,51 @@ def create_telegram_application(
             await query.answer(result.reason, show_alert=True)
 
     async def close_details(update: Any, context: Any) -> None:
-        del context
         user_id = await _authorized_user_id(update, configured_authorization)
         if user_id is None:
             return
-        signal_id = pending_closures.get(user_id)
-        if signal_id is None:
-            await update.message.reply_text(
-                "No closure is waiting. Use the report-closed button first."
-            )
-            return
         try:
-            details = parse_close_details(update.message.text or "")
+            if not context.args:
+                raise ValueError("signal identifier required")
+            signal_id = UUID(context.args[0])
+            details = parse_close_details(" ".join(context.args[1:]))
             callback_handler.complete_close(user_id, signal_id, *details)
         except (ValueError, SignalLifecycleError) as exc:
             logger.warning("Telegram close report rejected: %s", exc)
             await update.message.reply_text(
-                f"Closure rejected: {exc}. Expected: exit_price pnl r_multiple label"
+                f"Closure rejected: {exc}. Expected: /report_close signal_id "
+                "exit_price pnl r_multiple label"
             )
             return
-        pending_closures.pop(user_id, None)
-        await update.message.reply_text("Closure recorded.")
+        await update.message.reply_text("Closure reported. Awaiting MT5 verification.")
+
+    async def position_details(update: Any, context: Any) -> None:
+        user_id = await _authorized_user_id(update, configured_authorization)
+        if user_id is None:
+            return
+        try:
+            signal_id, claim = parse_position_details(" ".join(context.args or []))
+            callback_handler.complete_position(user_id, signal_id, claim)
+        except (ValueError, SignalLifecycleError):
+            await update.message.reply_text(
+                "Position declaration rejected. Expected: /position signal_id "
+                "account_key position_id opened_utc entry volume initial_risk currency"
+            )
+            return
+        await update.message.reply_text("Position declared. Awaiting MT5 verification.")
+
+    async def cancel_signal(update: Any, context: Any) -> None:
+        user_id = await _authorized_user_id(update, configured_authorization)
+        if user_id is None:
+            return
+        try:
+            signal_id = UUID(context.args[0])
+            result = callback_handler.handle(user_id, f"signal:{signal_id}:cancel")
+            await update.message.reply_text(result.reason)
+        except (ValueError, IndexError, SignalLifecycleError):
+            await update.message.reply_text(
+                "Cancellation rejected; expected /cancel_signal signal_id."
+            )
 
     async def error_handler(update: Any, context: Any) -> None:
         del update
@@ -147,9 +183,9 @@ def create_telegram_application(
     application.add_handler(command_handler("help", command_help))
     application.add_handler(command_handler("status", command_status))
     application.add_handler(command_handler("chatid", command_chat_id))
-    application.add_handler(
-        message_handler(filters.TEXT & ~filters.COMMAND, close_details)
-    )
+    application.add_handler(command_handler("report_close", close_details))
+    application.add_handler(command_handler("position", position_details))
+    application.add_handler(command_handler("cancel_signal", cancel_signal))
     application.add_handler(callback_query_handler(callback_query, pattern=r"^signal:"))
     application.add_error_handler(error_handler)
     return application

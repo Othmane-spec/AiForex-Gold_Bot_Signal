@@ -86,6 +86,7 @@ def _request(symbol_id, strategy_id) -> WorkerEvaluationRequest:
         ask=Decimal("2001"),
         max_spread=Decimal("3"),
         min_risk_reward=Decimal("2"),
+        rr_basis="FINAL_TARGET",
         news_status="CLEAR",
         account_equity=Decimal("10000"),
         risk_per_trade=Decimal("0.005"),
@@ -413,7 +414,6 @@ def test_worker_retries_only_the_chat_that_failed() -> None:
             worker.retry_failed_notifications(session, req.generated_at)
             assert result.signal.status == "SENT"
             assert sender.attempts == [42, 43, 43]
-
 
 
 def test_worker_with_dual_ai_consensus() -> None:

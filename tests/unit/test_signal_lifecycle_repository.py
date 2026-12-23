@@ -74,11 +74,12 @@ def test_sqlalchemy_store_persists_manual_execution_and_outcome() -> None:
         execution = session.scalar(select(UserExecution))
         outcome = session.scalar(select(TradeOutcome))
         assert stored is not None
-        assert stored.status == SignalStatus.CLOSED.value
-        assert execution is not None and execution.broker_ticket == "ticket-42"
-        assert outcome is not None
-        assert outcome.label == "WIN"
-        assert outcome.actor_id == "telegram:42"
+        assert stored.status == SignalStatus.CLOSE_REPORTED.value
+        assert execution is not None and execution.broker_ticket is None
+        assert execution.status == "UNMATCHED"
+        assert execution.execution_metadata["reported_ticket"] == "ticket-42"
+        assert execution.execution_metadata["close_report"]["label"] == "WIN"
+        assert outcome is None
 
 
 def test_manual_execution_and_closure_are_idempotent() -> None:
@@ -102,7 +103,7 @@ def test_manual_execution_and_closure_are_idempotent() -> None:
         )
 
         assert len(session.scalars(select(UserExecution)).all()) == 1
-        assert len(session.scalars(select(TradeOutcome)).all()) == 1
+        assert len(session.scalars(select(TradeOutcome)).all()) == 0
 
 
 def test_unauthorized_actor_is_rejected_before_state_change() -> None:

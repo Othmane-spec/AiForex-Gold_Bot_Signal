@@ -102,6 +102,7 @@ class DailyReportService:
             .where(
                 Signal.status != "REJECTED",
                 PerformanceTrade.status == "CLOSED",
+                PerformanceTrade.source == "SIMULATED",
                 PerformanceTrade.outcome.in_(_COMPLETED_OUTCOMES),
                 PerformanceTrade.closed_at >= start_utc,
                 PerformanceTrade.closed_at < end_utc,
@@ -195,6 +196,7 @@ class WeeklyReportService:
             .where(
                 Signal.status != "REJECTED",
                 PerformanceTrade.status == "CLOSED",
+                PerformanceTrade.source == "SIMULATED",
                 PerformanceTrade.outcome.in_(_COMPLETED_OUTCOMES),
                 PerformanceTrade.closed_at >= start_utc,
                 PerformanceTrade.closed_at < end_utc,

@@ -42,12 +42,19 @@ class TelegramMessageFormatter:
         dir_upper = signal.direction.upper()
         dir_icon = "🟢" if dir_upper == "BUY" else "🔴"
         entry_price = signal.entry_max if dir_upper == "BUY" else signal.entry_min
-        tp1 = self._fmt_price(signal.take_profit_1 or signal.take_profit)
-        tp2 = self._fmt_price(signal.take_profit_2 or signal.take_profit)
-        tp3_line = (
-            f"🎯 Take Profit 3: <code>{self._fmt_price(signal.take_profit_3)}</code>\n"
-            if signal.take_profit_3 is not None
-            else ""
+
+        def plan_price(value: Decimal | None) -> str:
+            if signal.simulation_plan_version and value is not None:
+                return format(value.quantize(Decimal("0.0000000001")).normalize(), "f")
+            return self._fmt_price(value)
+
+        targets = (signal.take_profit_1, signal.take_profit_2, signal.take_profit_3)
+        if all(value is None for value in targets):
+            targets = (signal.take_profit, None, None)
+        target_lines = "".join(
+            f"Take Profit {index}: <code>{plan_price(value)}</code>\n"
+            for index, value in enumerate(targets, 1)
+            if value is not None
         )
         conf_str = (
             f"{signal.confidence_score}%"
@@ -76,23 +83,40 @@ class TelegramMessageFormatter:
             escaped_reasons = "\n".join(f"• {escape(r)}" for r in signal.reasons[:3])
             reasons_block = f"\n{SEPARATOR}\n<b>📋 CONFLUENCE</b>\n{escaped_reasons}\n"
 
+        risk_plan_line = ""
+        if signal.net_weighted_rr is not None:
+            risk_plan_line = (
+                f"Weighted net RR (estimated): <b>1:{signal.net_weighted_rr:.3f}</b>\n"
+                f"Weighted gross return: {signal.gross_weighted_r:.3f}R\n"
+                if signal.gross_weighted_r is not None
+                else ""
+            )
+        management = ""
+        if signal.simulation_plan_version:
+            notes = "\n".join(escape(note) for note in signal.trade_management_notes)
+            management = (
+                f"\nPlan: {escape(signal.simulation_plan_version)} — price touch"
+                f"\nEntry expiry: {escape(self._fmt_dt(signal.expires_at))}"
+                f"\n{notes}\nSimulation uses estimated costs. "
+                "Fills are not broker executions.\n"
+            )
         return (
             f"🟡 <b>{escape(signal.symbol)} – NEW TRADING SIGNAL</b>\n\n"
             f"{dir_icon} Direction: <b>{escape(dir_upper)}</b>\n"
-            f"💰 Entry: <code>{self._fmt_price(entry_price)}</code>\n"
-            f"🎯 Take Profit 1: <code>{tp1}</code>\n"
-            f"🎯 Take Profit 2: <code>{tp2}</code>\n"
-            f"{tp3_line}"
-            f"🛑 Stop Loss: <code>{self._fmt_price(signal.stop_loss)}</code>\n\n"
+            f"💰 Entry: <code>{plan_price(entry_price)}</code>\n"
+            f"{target_lines}"
+            f"🛑 Stop Loss: <code>{plan_price(signal.stop_loss)}</code>\n\n"
             f"{SEPARATOR}\n"
             f"{strategy_line}"
-            f"📊 Risk/Reward: <b>1:{signal.risk_reward}</b>\n"
+            f"📊 Final target RR: <b>1:{signal.risk_reward}</b>\n"
+            f"{risk_plan_line}"
             f"⏱ Timeframe: <b>{escape(signal.timeframe)}</b>\n"
             f"📊 Confluence: <b>{conf_str}</b>\n"
             f"{validation_line}"
             f"{session_line}"
             f"📅 Date: {escape(self._fmt_dt(signal.generated_at))}\n"
             f"{reasons_block}\n"
+            f"{management}"
             f"⚡ Status: <b>ACTIVE</b>"
         )
 
@@ -184,7 +208,7 @@ class TelegramMessageFormatter:
         worst_pips = escape(format_pips(report.worst_trade_pips))
 
         return (
-            f"📊 <b>DAILY TRADING REPORT</b>\n\n"
+            f"📊 <b>DAILY TRADING REPORT — SIMULATED</b>\n\n"
             f"🥇 <b>XAUUSD – Daily Summary</b>\n\n"
             f"📅 Date: {report.report_date.isoformat()} ({tz_escaped})\n\n"
             f"{SEPARATOR}\n\n"
@@ -230,7 +254,7 @@ class TelegramMessageFormatter:
         worst_pips = escape(format_pips(report.worst_trade_pips))
 
         return (
-            f"🏆 <b>WEEKLY TRADING REPORT</b>\n\n"
+            f"🏆 <b>WEEKLY TRADING REPORT — SIMULATED</b>\n\n"
             f"🥇 <b>XAUUSD – Weekly Performance</b>\n\n"
             f"📅 Period: {period}\n\n"
             f"{SEPARATOR}\n\n"

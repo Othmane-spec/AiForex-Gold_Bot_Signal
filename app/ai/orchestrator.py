@@ -2,7 +2,7 @@
 
 from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError
 from dataclasses import dataclass
-from time import sleep
+from time import monotonic, sleep
 
 from app.ai.audit_service import AIAuditService
 from app.ai.base_provider import BaseAIProvider
@@ -11,6 +11,7 @@ from app.ai.prompt_manager import PromptManager
 from app.ai.response_validator import ResponseValidator
 from app.ai.schemas import AIResponseSchema, MarketContext
 from app.logging_config import redact_secrets
+from app.monitoring.metrics import TradingMetrics
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +50,7 @@ class AIOrchestrator:
         response_validator: ResponseValidator | None = None,
         audit_service: AIAuditService | None = None,
         fallback_manager: FallbackManager | None = None,
+        metrics: TradingMetrics | None = None,
     ) -> None:
         if not providers:
             raise ValueError("at least one AI provider is required")
@@ -62,6 +64,7 @@ class AIOrchestrator:
         self._response_validator = response_validator or ResponseValidator()
         self._audit_service = audit_service
         self._fallback_manager = fallback_manager
+        self._metrics = metrics
 
     def analyze(self, context: MarketContext) -> OrchestrationResult:
         """Analyze one context with all providers using the same prompt."""
@@ -84,10 +87,22 @@ class AIOrchestrator:
     def _call_provider(self, provider: BaseAIProvider, prompt: str) -> AIResponseSchema:
         last_error: Exception | None = None
         for attempt in range(self._max_retries + 1):
+            started = monotonic()
             try:
-                return provider.analyze(prompt)
+                response = provider.analyze(prompt)
+                if self._metrics is not None:
+                    self._metrics.ai_provider_latency_seconds.labels(
+                        provider=provider.name,
+                        model=provider.model,
+                    ).observe(monotonic() - started)
+                return response
             except Exception as exc:
                 last_error = exc
+                if self._metrics is not None:
+                    self._metrics.ai_provider_latency_seconds.labels(
+                        provider=provider.name,
+                        model=provider.model,
+                    ).observe(monotonic() - started)
                 if attempt < self._max_retries and self._retry_delay_seconds:
                     sleep(self._retry_delay_seconds * (2**attempt))
         assert last_error is not None
@@ -146,6 +161,8 @@ class AIOrchestrator:
         return ProviderResult(provider.name, provider.model, response, None)
 
     def _audit_failure(self, provider: BaseAIProvider, error: str) -> None:
+        if self._metrics is not None:
+            self._metrics.provider_failures.labels(provider=provider.name).inc()
         if self._audit_service:
             self._audit_service.record(
                 provider.name,
